@@ -1,6 +1,11 @@
 services:
   gateway:
-    image: "${HUB_IMAGE_REPOSITORY:?Set the registry repository}@${HUB_IMAGE_DIGEST:?Set the accepted sha256 manifest digest}"
+    build:
+      context: ../../..
+      dockerfile: Dockerfile
+      args:
+        APT_SECURITY_EPOCH: ${APT_SECURITY_EPOCH:-0}
+    pull_policy: build
     user: "1000:1000"
     restart: unless-stopped
     read_only: true
