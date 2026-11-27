@@ -102,7 +102,9 @@ export function unknownToLockedServer(managed: ManagedServer, tool: string): boo
   return !managed.tools.some(t => t.name === tool);
 }
 
-function buildProxyServer(managed: ManagedServer, secret: string, era: Era, gate?: UnlockGate): Server {
+export type ToolCallObserver = (server: string, tool: string, client: string, failure?: 'tool_rejected' | 'upstream_error') => void;
+
+function buildProxyServer(managed: ManagedServer, secret: string, era: Era, gate?: UnlockGate, onToolCall?: ToolCallObserver): Server {
   const server = new Server(
     { name: managed.serverInfo?.name ?? managed.name, version: managed.serverInfo?.version ?? '0.0.0' },
     { capabilities: advertisedCapabilities(managed.capabilities, era, subscriptionsAllowed(managed.config)) }
@@ -161,6 +163,7 @@ function buildProxyServer(managed: ManagedServer, secret: string, era: Era, gate
       // disclosure in itself.
       if (!toolAllowed(managed.config, req.params.name) || unknownToLockedServer(managed, req.params.name)) {
         const logged = loggableToolName(req.params.name);
+        onToolCall?.(managed.name, logged, callerOf(ctx).clientId, 'tool_rejected');
         console.warn(`[${managed.name}] refused tools/call "${logged}": not permitted by allowTools/denyTools, or not a tool of this locked server`);
         throw new ProtocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${req.params.name}`);
       }
@@ -168,14 +171,17 @@ function buildProxyServer(managed: ManagedServer, secret: string, era: Era, gate
       let once: OnceApproval | undefined;
       if (locksTool(managed.config.unlock, req.params.name)) {
         if (!gate) return { isError: true, content: [{ type: 'text' as const, text: `Server "${managed.name}" is locked.` }] };
-        const verdict = gate.checkToolCall({ managed, ctx, via: 'server', door: `/${managed.name}/mcp`, tool: req.params.name, args: req.params.arguments });
+        const verdict = gate.checkToolCall({ managed, ctx, via: 'server', door: managed.config.kind === 'remote' && managed.config.managedEndpoint ? `/mcp/${managed.name}` : `/${managed.name}/mcp`, tool: req.params.name, args: req.params.arguments });
         if (!verdict.admit) return verdict.answer;
         admitted = true;
         once = verdict.once;
       }
       // The caller's params go on unchanged: a gateway that rewrote them would
       // be inventing a contract the child never agreed to.
-      const result = await forwardToolCall({ managed, tool: req.params.name, params: req.params, ctx, secret, via: 'server', admitted, once });
+      const result = await forwardToolCall({ managed, tool: req.params.name, params: req.params, ctx, secret, via: 'server', admitted, once }).catch(error => {
+        onToolCall?.(managed.name, req.params.name, callerOf(ctx).clientId, 'upstream_error');
+        throw error;
+      });
       // A question for the person is not a tool result and has no schema to be
       // projected against.
       if (isInputRequiredResult(result)) return result;
@@ -196,7 +202,9 @@ function buildProxyServer(managed: ManagedServer, secret: string, era: Era, gate
        * codec decides from its root shape whether the wrap applies at all.
        */
       const advertised = managed.tools.find(t => t.name === req.params.name)?.outputSchema;
-      return server.projectCallToolResult(result, advertised);
+      const projected = server.projectCallToolResult(result, advertised);
+      onToolCall?.(managed.name, req.params.name, callerOf(ctx).clientId, result.isError ? 'upstream_error' : undefined);
+      return projected;
     });
   }
   if (caps.resources) {
@@ -379,9 +387,9 @@ export async function handleMcpRequest(route: McpRoute, req: Request, res: Respo
  * server. Held here rather than constructed per request because the handler
  * inside owns open subscription streams.
  */
-function routeFor(managed: ManagedServer, secret: string, gate?: UnlockGate): McpRoute {
+function routeFor(managed: ManagedServer, secret: string, gate?: UnlockGate, onToolCall?: ToolCallObserver): McpRoute {
   if (!managed.channel) {
-    managed.channel = createRoute(era => buildProxyServer(managed, secret, era, gate), {
+    managed.channel = createRoute(era => buildProxyServer(managed, secret, era, gate, onToolCall), {
       label: `/${managed.name}`,
       onDemandChange: () => managed.reconcileSubscriptions(),
       allowSubscriptions: req =>
@@ -393,7 +401,7 @@ function routeFor(managed: ManagedServer, secret: string, gate?: UnlockGate): Mc
 }
 
 /** Express handler for /<name> and /<name>/mcp. */
-export function serverRequestHandler(managed: ManagedServer, secret: string, gate?: UnlockGate) {
+export function serverRequestHandler(managed: ManagedServer, secret: string, gate?: UnlockGate, onToolCall?: ToolCallObserver) {
   return async (req: Request, res: Response): Promise<void> => {
     if (managed.state !== 'up' || !managed.client) {
       if (!managed.onDemand) {
@@ -420,6 +428,6 @@ export function serverRequestHandler(managed: ManagedServer, secret: string, gat
     // from the cached capabilities — they survive the nap — and delivery
     // resumes when something actually wakes it. Waking on subscribe would undo
     // on-demand for every server anyone ever watched.
-    await handleMcpRequest(routeFor(managed, secret, gate), req, res);
+    if (!res.destroyed && !res.writableEnded) await handleMcpRequest(routeFor(managed, secret, gate, onToolCall), req, res);
   };
 }

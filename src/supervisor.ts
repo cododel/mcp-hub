@@ -22,6 +22,7 @@ import { setTransportHandlers } from './transports/stream.js';
 import { DockerClient, parseSandboxDockerHost } from './sandbox/docker-client.js';
 import type { AuthStore } from './auth/store.js';
 import { UpstreamAuth, UpstreamLoginRequiredError } from './upstream/auth.js';
+import { managedFetch } from './console/network.js';
 import { boundedRedirectFetch } from './upstream/redirects.js';
 import { ToolCache } from './tool-cache.js';
 import type { ToolCacheEntry } from './tool-cache.js';
@@ -77,7 +78,7 @@ function eraHasPing(client: Client): boolean {
  * most three: the platform would otherwise follow a `Location` anywhere,
  * headers and body included. See `boundedRedirectFetch`.
  */
-function buildRemoteTransport(config: RemoteServerConfig, auth?: UpstreamAuth): Transport {
+export function buildRemoteTransport(config: RemoteServerConfig, auth?: UpstreamAuth, signal?: AbortSignal): Transport {
   const url = new URL(config.url);
   const headers = config.headers;
   if (auth) {
@@ -86,18 +87,20 @@ function buildRemoteTransport(config: RemoteServerConfig, auth?: UpstreamAuth): 
     // would carry them to the authorization server as well, because the fetch
     // it uses for tokens is the same object. The auth manager's own fetch adds
     // the configured headers to upstream requests only.
-    const guarded = auth.createFetch();
-    return config.transport === 'sse'
-      ? new SSEClientTransport(url, { authProvider: auth.provider(), fetch: guarded })
-      : new StreamableHTTPClientTransport(url, { authProvider: auth.provider(), fetch: guarded });
+    const guarded = auth.createFetch(signal);
+    // In managed mode all authorization-server requests are made by the
+    // dedicated auth manager. The transport only receives a data-plane fetch.
+    const options = { fetch: guarded, ...(!config.managedEndpoint ? {authProvider: auth.provider()} : {}) };
+    return config.transport === 'sse' ? new SSEClientTransport(url, options) : new StreamableHTTPClientTransport(url, options);
   }
   // The headers go on inside the redirect wrapper, so every hop carries them.
+  const send = config.managedEndpoint ? managedFetch(url) : fetch;
   const fetchWithHeaders = boundedRedirectFetch(url.origin, (input, init) => {
     const merged = new Headers(init?.headers);
     for (const [key, value] of Object.entries(headers)) {
       if (!merged.has(key)) merged.set(key, value);
     }
-    return fetch(input, { ...init, headers: merged });
+    return send(input, { ...init, headers: merged, ...(signal ? { signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal } : {}) });
   });
   if (config.transport === 'sse') {
     return new SSEClientTransport(url, { requestInit: { headers }, fetch: fetchWithHeaders });
@@ -436,7 +439,7 @@ export class ManagedServer {
         await this.options.auth.prepare();
       } catch (error) {
         if (generation !== this.generation) return;
-        this.onExit(`upstream authorization: ${(error as Error).message}`, generation, classifyAuthFailure(error));
+        this.onExit(this.config.kind === 'remote' && this.config.managedEndpoint ? 'upstream authorization failed' : `upstream authorization: ${(error as Error).message}`, generation, classifyAuthFailure(error));
         return;
       }
     }
@@ -479,7 +482,7 @@ export class ManagedServer {
     } catch (error) {
       this.connecting = false;
       if (this.pendingTransport === transport) this.pendingTransport = undefined;
-      this.onExit(`failed to start: ${(error as Error).message}`, generation, classifyAuthFailure(error));
+      this.onExit(this.config.kind === 'remote' && this.config.managedEndpoint ? 'upstream connection failed' : `failed to start: ${(error as Error).message}`, generation, classifyAuthFailure(error));
       return;
     }
     this.connecting = false;
@@ -579,7 +582,7 @@ export class ManagedServer {
     }
     this.reconciling = true;
     void this.runReconcile()
-      .catch(error => console.error(`[${this.name}] could not update subscriptions: ${logSafe((error as Error).message, 500)}`))
+      .catch(error => console.error(this.config.kind === 'remote' && this.config.managedEndpoint ? `[${this.name}] could not update subscriptions` : `[${this.name}] could not update subscriptions: ${logSafe((error as Error).message, 500)}`))
       .finally(() => {
         this.reconciling = false;
         if (!this.reconcileQueued) return;
@@ -696,7 +699,7 @@ export class ManagedServer {
       this.reportToolFilter(upstream);
       this.options.persist?.(this);
     } catch (error) {
-      console.error(`[${this.name}] failed to list tools: ${logSafe((error as Error).message, 500)}`);
+      console.error(this.config.kind === 'remote' && this.config.managedEndpoint ? `[${this.name}] failed to list tools` : `[${this.name}] failed to list tools: ${logSafe((error as Error).message, 500)}`);
     }
   }
 
@@ -730,7 +733,7 @@ export class ManagedServer {
     try {
       await client.ping({ timeout: PING_TIMEOUT_MS });
     } catch (error) {
-      console.error(`[${this.name}] ping failed, restarting: ${logSafe((error as Error).message, 500)}`);
+      console.error(this.config.kind === 'remote' && this.config.managedEndpoint ? `[${this.name}] ping failed, restarting` : `[${this.name}] ping failed, restarting: ${logSafe((error as Error).message, 500)}`);
       // close() triggers transport.onclose -> onExit -> restart with backoff.
       // Already-closed transports reject here; onExit has then run regardless.
       await client.close().catch(() => {});

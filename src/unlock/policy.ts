@@ -4,6 +4,8 @@ import { matches } from '../tool-filter.js';
 export interface UnlockPolicy {
   tools: string[];
   maxMinutes: number;
+  /** When present, every window is scoped to one listed tool and one OAuth grant. */
+  windowTools?: string[];
 }
 
 export interface UnlockConfig {
@@ -25,7 +27,8 @@ export function locksTool(policy: UnlockPolicy | undefined, tool: string): boole
 }
 
 /** The durations the page offers, up to the cap. */
-export function durationChoices(policy: UnlockPolicy, hasCall: boolean): UnlockDuration[] {
+export function durationChoices(policy: UnlockPolicy, hasCall: boolean, tool?: string): UnlockDuration[] {
+  if (policy.windowTools && (!tool || !policy.windowTools.includes(tool))) return hasCall ? ['once'] : [];
   const minutes = UNLOCK_PRESETS.filter(preset => preset <= policy.maxMinutes);
   if (policy.maxMinutes > 0 && !minutes.includes(policy.maxMinutes)) minutes.push(policy.maxMinutes);
   return [...(hasCall ? (['once'] as const) : []), ...minutes];

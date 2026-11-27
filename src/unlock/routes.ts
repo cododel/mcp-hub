@@ -34,7 +34,7 @@ const asyncHandler =
   };
 
 const choicesFor = (request: UnlockRequest, policy: UnlockPolicy) => {
-  const choices = durationChoices(policy, request.tool !== undefined && request.argsComplete !== false);
+  const choices = durationChoices(policy, request.tool !== undefined && request.argsComplete !== false, request.tool);
   return { choices, selected: defaultDuration(choices) };
 };
 
@@ -49,6 +49,16 @@ const describeGrant = (duration: UnlockDuration, now: number) =>
 const notFound = (res: Response) =>
   res.status(404).type('html').send(renderOutcome('Link expired', 'This unlock link has expired or does not exist. Ask the model to call the tool again for a new one.'));
 
+export function grantForRequest(store: AuthStore, request: UnlockRequest, policy: UnlockPolicy, duration: UnlockDuration, now: number): string {
+  if (!choicesFor(request, policy).choices.includes(duration) || (policy.windowTools && (!request.grantId || !request.tool || !policy.tools.includes(request.tool)))) {
+    throw new Error('This approval is no longer available');
+  }
+  const base = { server: request.server, clientId: request.clientId, grantedAt: now, by: 'page' as const, ...(request.grantId !== undefined ? { grantId: request.grantId } : {}) };
+  return duration === 'once'
+    ? store.addUnlockGrant({ ...base, kind: 'once', tool: request.tool, argsHash: request.argsHash, expiresAt: now + REQUEST_TTL_MS })
+    : store.addUnlockGrant({ ...base, kind: 'window', ...(policy.windowTools ? { tool: request.tool } : {}), expiresAt: now + duration * 60_000 });
+}
+
 /** The unlock pages; no state changes on GET. */
 export function createUnlockRoutes(options: UnlockRoutesOptions): Router {
   const { gate, store, factors, secret } = options;
@@ -60,15 +70,6 @@ export function createUnlockRoutes(options: UnlockRoutesOptions): Router {
   const askForCode = { askForCode: factors.requiresCode };
   const csrfFor = (id: string) => sign(`unlock-request:${id}`, secret);
   const names = (clientId: string) => store.getApproval(clientId)?.clientName;
-
-
-
-  const grantFor = (request: UnlockRequest, duration: UnlockDuration, now: number): string => {
-    const base = { server: request.server, clientId: request.clientId, grantedAt: now, by: 'page' as const, ...(request.grantId !== undefined ? { grantId: request.grantId } : {}) };
-    return duration === 'once'
-      ? store.addUnlockGrant({ ...base, kind: 'once', tool: request.tool, argsHash: request.argsHash, expiresAt: now + REQUEST_TTL_MS })
-      : store.addUnlockGrant({ ...base, kind: 'window', expiresAt: now + duration * 60_000 });
-  };
 
 
   /** Sends the right answer for a verdict that was not ok; true when it answered. */
@@ -144,7 +145,7 @@ export function createUnlockRoutes(options: UnlockRoutesOptions): Router {
       if (refused(res, verdict, page)) return;
       if (!runtime.decide(id, 'approved')) return void res.type('html').send(renderOutcome('Already decided', 'This request was decided meanwhile.'));
       const now = Date.now();
-      grantFor(request, duration, now);
+      grantForRequest(store, request, policy, duration, now);
       options.poke?.();
       console.log(`mcp-hub: [${request.server}] unlocked ${duration === 'once' ? 'for one call' : `for ${duration} minutes`}, code ${request.code}`);
       const ticket = runtime.issueTicket();
@@ -216,7 +217,7 @@ export function createUnlockRoutes(options: UnlockRoutesOptions): Router {
       const duration = parseDuration(body.duration, choicesFor(request, policy).choices);
       if (duration === undefined || !runtime.decide(request.id, 'approved')) return dashboard(res, ticket, 'Choose how long to unlock for.');
       const now = Date.now();
-      grantFor(request, duration, now);
+      grantForRequest(store, request, policy, duration, now);
       options.poke?.();
       console.log(`mcp-hub: [${request.server}] unlocked ${duration === 'once' ? 'for one call' : `for ${duration} minutes`}, code ${request.code}`);
       dashboard(res, ticket, `"${request.server}" is unlocked ${describeGrant(duration, now)}.`);

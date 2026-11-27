@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +8,10 @@ import request from 'supertest';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { createHub } from '../src/index.js';
+import bcrypt from 'bcryptjs';
+import { AuthStore } from '../src/auth/store.js';
+import { saveOperatorCredentials } from '../src/auth/operator-setup.js';
+import { generateTotpSecret } from '../src/auth/totp.js';
 import { authorizeInBrowser, totpCode } from './auth-flow.js';
 
 const origin = 'https://hub.example';
@@ -126,4 +131,27 @@ it('expires the setup window and keeps invalid persisted credentials closed', as
   await request(broken.app).get('/setup').expect(404);
   await request(broken.app).get('/hub').expect(503);
   expect(log.mock.calls.flat().join(' ')).not.toMatch(/one-time setup code/);
+});
+
+it('recovers the owner through the host CLI, preserving client grants and reopening enrollment after restart', async () => {
+  const dir = fixture();
+  const data = path.join(dir, 'data');
+  const store = new AuthStore(data);
+  const file = path.join(data, 'operator.json');
+  const saved = { passwordHash: bcrypt.hashSync(password, 4), totpSecret: generateTotpSecret() };
+  saveOperatorCredentials(file, saved);
+  store.saveApproval('known-client', 'https://client.example/cb', 'Client', [origin + '/mcp/one']);
+  const previousScope = store.operatorSessionScope('totp');
+  const recover = (...args: string[]) => spawnSync(process.execPath,
+    ['--import', 'tsx', 'src/admin.ts', 'operator', 'recover', ...args], { env: { ...process.env, DATA_PATH: data } });
+  expect(recover().status).toBe(2);
+  expect(fs.existsSync(file)).toBe(true);
+  expect(recover('--confirm').status).toBe(0);
+  expect(fs.existsSync(file)).toBe(false);
+  expect(store.operatorSessionScope('totp')).not.toBe(previousScope);
+  expect(store.getApproval('known-client')?.resources).toEqual([origin + '/mcp/one']);
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const restarted = await start(dir);
+  await request(restarted.app).get('/setup').expect(200);
+  expect(log.mock.calls.some(([line]) => String(line).includes('one-time setup code'))).toBe(true);
 });

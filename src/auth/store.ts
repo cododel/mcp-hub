@@ -226,6 +226,7 @@ interface PersistedState {
    *  mirroring them here would be a second schema to keep in step. */
   oidcArtifacts: Record<string, Record<string, OidcArtifact>>;
   secondFactor: SecondFactorState;
+  operatorSessionEpoch?: string;
   unlockGrants: Record<string, UnlockGrant>; // keyed by a random id
   /** The issuer the hub last ran under, so `mcp-hub-admin upstream login` can
    *  build a redirect URI without EXTERNAL_URL being set in its environment —
@@ -556,6 +557,7 @@ export class AuthStore {
       upstreamLogins: bare(state.upstreamLogins),
       oidcArtifacts: bare(Object.fromEntries(Object.entries(bare(state.oidcArtifacts)).map(([model, records]) => [model, bare(records)]))),
       secondFactor: AuthStore.normalizeSecondFactor(state.secondFactor),
+      ...(typeof state.operatorSessionEpoch === 'string' ? { operatorSessionEpoch: state.operatorSessionEpoch } : {}),
       unlockGrants: bare(Object.fromEntries(Object.entries(bare(state.unlockGrants)).filter(([, grant]) => AuthStore.isUnlockGrant(grant)))),
       ...(typeof state.externalUrl === 'string' ? { externalUrl: state.externalUrl } : {})
     };
@@ -863,6 +865,19 @@ export class AuthStore {
     return this.limits;
   }
 
+  operatorSessionScope(scope: string): string {
+    this.reloadIfChanged();
+    return this.state.operatorSessionEpoch ? scope + '|' + this.state.operatorSessionEpoch : scope;
+  }
+
+  resetOperatorBrowserSessions(): void {
+    this.mutate(() => {
+      this.state.operatorSessionEpoch = crypto.randomBytes(24).toString('base64url');
+      delete this.state.oidcArtifacts.Session;
+      delete this.state.oidcArtifacts.Interaction;
+    });
+  }
+
   get cookieSecret(): string {
     this.reloadIfChanged();
     return this.state.cookieSecret;
@@ -1125,6 +1140,35 @@ export class AuthStore {
   listApprovals(): Record<string, ClientApproval> {
     this.reloadIfChanged();
     return structuredClone(this.state.approvals);
+  }
+
+  /** Withdraw one resource while preserving tokens and scopes for the client's other MCPs. */
+  revokeResourceAccess(clientId: string, resource: string, server: string): boolean {
+    return this.mutate(() => {
+      const approval = this.state.approvals[clientId];
+      if (!approval?.resources.includes(resource)) return false;
+      approval.resources = approval.resources.filter(item => item !== resource);
+      for (const [model, records] of Object.entries(this.state.oidcArtifacts)) {
+        for (const [id, record] of Object.entries(records)) {
+          const payload = record.payload;
+          if (payload.clientId !== clientId) continue;
+          if (model === 'Grant' && payload.resources && typeof payload.resources === 'object') {
+            delete (payload.resources as Record<string, unknown>)[resource];
+          } else if (['AccessToken', 'RefreshToken', 'AuthorizationCode'].includes(model)) {
+            if (payload.aud === resource || payload.resource === resource) delete records[id];
+            else if (Array.isArray(payload.resource) && payload.resource.includes(resource)) {
+              const remaining = payload.resource.filter(item => item !== resource);
+              if (remaining.length) payload.resource = remaining;
+              else delete records[id];
+            }
+          }
+        }
+      }
+      for (const [id, grant] of Object.entries(this.state.unlockGrants)) {
+        if (grant.clientId === clientId && grant.server === server) delete this.state.unlockGrants[id];
+      }
+      return true;
+    });
   }
 
   revokeApproval(clientId: string): void {

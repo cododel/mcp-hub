@@ -197,6 +197,21 @@ describe('consent is bound to the resource it was shown for', () => {
         .send({ grant_type: 'refresh_token', refresh_token: refreshA, client_id: clientId })
         .expect(200);
       expect(refreshed.body.access_token).toBeTruthy();
+
+      // Revoking A leaves B live even though both resources share a client and browser session.
+      expect(hub.store.revokeResourceAccess(clientId, resourceA, 'servera')).toBe(true);
+      await initializeCall(hub.app, '/servera/mcp', refreshed.body.access_token).expect(401);
+      await initializeCall(hub.app, '/serverb/mcp', tokensB.body.access_token).expect(200);
+      await request(hub.app).post('/token').type('form')
+        .send({ grant_type: 'refresh_token', refresh_token: refreshed.body.refresh_token, client_id: clientId }).expect(400);
+      await request(hub.app).post('/token').type('form')
+        .send({ grant_type: 'refresh_token', refresh_token: tokensB.body.refresh_token, client_id: clientId }).expect(200);
+      const afterRevoke = await authorizeInBrowser(hub.app, clientId, {
+        password: PASSWORD, redirectUri: REDIRECT_URI, resource: resourceA, agent, consent: 'deny', allowError: true
+      });
+      expect(afterRevoke.pages.length).toBeGreaterThan(0);
+      expect(afterRevoke.code).toBe('');
+
     },
     30_000
   );

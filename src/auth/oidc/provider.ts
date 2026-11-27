@@ -188,7 +188,7 @@ export function buildOidcProvider(store: AuthStore, options: OidcProviderOptions
         getResourceServerInfo: (_ctx, resourceIndicator) => {
           // The issuer itself is the unbound audience; it is not an MCP route,
           // so the canonicaliser would refuse it.
-          if (resourceIndicator === options.externalUrl) {
+          if (resourceIndicator === options.externalUrl && !options.requireResource) {
             return { audience: resourceIndicator, accessTokenTTL: ACCESS_TOKEN_TTL_S, scope: HUB_SCOPE };
           }
           // Same canonicalisation the resource server applies (/hub/mcp -> /hub,

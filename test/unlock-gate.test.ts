@@ -21,6 +21,7 @@ type Hub = Awaited<ReturnType<typeof createHub>>;
 const servers = {
   // get-* locked, echo free
   listed: { command: process.execPath, args: [EVERYTHING], unlock: { tools: ['get-*'] } },
+  scoped: { command: process.execPath, args: [EVERYTHING], unlock: { tools: ['echo', 'get-sum'], windowTools: ['echo'], maxMinutes: 15 } },
   // everything locked, resources and prompts included
   whole: { command: process.execPath, args: [EVERYTHING], unlock: true },
   // only reachable through its own door
@@ -113,6 +114,31 @@ describe('a locked tool', () => {
     expect((await hubCall(tokens.b.token, 'listed', 'get-sum', { a: 1, b: 2 })).isError).toBe(true);
     hub.store.revokeUnlockGrants({ server: 'listed' });
     expect((await hubCall(tokens.a.token, 'listed', 'get-sum', { a: 1, b: 2 })).isError).toBe(true);
+  });
+
+  it('admits only the timed tool and its authorization through an OAuth-bound direct route', async () => {
+    const clientId = 'operator-ui-test-client';
+    const resource = ORIGIN + '/scoped/mcp';
+    const caller = (grantId: string) => {
+      const bearer = 'test-token-' + grantId;
+      hub.store.oidcUpsert('AccessToken', bearer, { clientId, grantId, aud: resource, exp: Math.floor(Date.now() / 1000) + 600 }, 600);
+      return connect('/scoped/mcp', bearer);
+    };
+    hub.store.addUnlockGrant({ server: 'scoped', clientId, grantId: 'first', kind: 'window', tool: 'echo',
+      grantedAt: Date.now(), expiresAt: Date.now() + 60_000, by: 'page' });
+    const first = await caller('first');
+    const second = await caller('second');
+    try {
+      const args = { name: 'echo', arguments: { message: 'tool scoped window' } };
+      expect((await first.callTool(args) as CallToolResult).isError).toBeFalsy();
+      expect((await second.callTool(args) as CallToolResult).isError).toBe(true);
+      const other = await first.callTool({ name: 'get-sum', arguments: { a: 1, b: 2 } }) as CallToolResult;
+      expect(other.isError).toBe(true);
+      expect(linkIn(other)).toBeDefined();
+    } finally {
+      await first.close();
+      await second.close();
+    }
   });
 
   it('runs once on a single-call unlock with the same arguments, in any key order, and never twice', async () => {

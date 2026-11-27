@@ -12,6 +12,7 @@ export interface OidcVerifierOptions {
   resolveResource: (resource: URL) => URL | undefined;
   /** Mirrors RESOURCE_BOUND_TOKENS: false lets an unbound token through. */
   requireResource: boolean;
+  oauthOnly?: boolean;
 }
 
 /**
@@ -60,6 +61,7 @@ export class OidcTokenVerifier {
   async verifyAccessToken(token: string): Promise<AuthInfo> {
     const opaque = this.store.oidcFind('AccessToken', token);
     if (opaque) return this.fromOpaque(token, opaque);
+    if (this.options.oauthOnly) throw invalidToken('Invalid or expired access token');
     return this.fromApiToken(token);
   }
 
@@ -76,6 +78,9 @@ export class OidcTokenVerifier {
     if (audience !== undefined && audience !== this.options.externalUrl) {
       resource = this.resolve(audience);
       if (!resource) throw invalidToken('Invalid token audience');
+      if (this.options.oauthOnly && !this.store.getApproval(clientId)?.resources.includes(resource.href)) {
+        throw invalidToken('Invalid grant for this resource');
+      }
     } else if (this.options.requireResource) {
       throw invalidToken('Invalid token audience');
     }

@@ -74,11 +74,12 @@ export class UnlockGate {
   }
 
   /** The live window this caller holds on this server, or undefined. */
-  windowFor(server: string, caller: Caller, now = Date.now()): UnlockGrant | undefined {
+  windowFor(server: string, caller: Caller, now = Date.now(), scopedTool?: string): UnlockGrant | undefined {
     if (!caller.clientId) return undefined;
     return this.options.store
       .unlockGrants(now)
-      .filter(grant => grant.kind === 'window' && AuthStore.grantMatches(grant, { server, ...caller }))
+      .filter(grant => grant.kind === 'window' && grant.tool === scopedTool &&
+        (scopedTool === undefined || (!!caller.grantId && grant.grantId === caller.grantId)) && AuthStore.grantMatches(grant, { server, ...caller }))
       .toSorted((a, b) => b.expiresAt - a.expiresAt)[0];
   }
 
@@ -169,6 +170,9 @@ export class UnlockGate {
     const server = managed.name;
     const caller = callerOf(ctx);
     if (!caller.clientId) return { admit: false, answer: locked(`Server "${server}" is locked, and this connection cannot unlock it.`) };
+    const hasWindow = () => policy?.windowTools === undefined
+      ? this.windowFor(server, caller)
+      : policy.windowTools.includes(tool) && this.windowFor(server, caller, Date.now(), tool);
     const presented = ctx.mcpReq.requestState<string>();
     if (presented !== undefined) {
       const state = typeof presented === 'string' && openRequestState(presented, this.options.secret, { server, tool, clientId: caller.clientId, via });
@@ -182,11 +186,11 @@ export class UnlockGate {
             continuation: { id: state.onceGrantId, hash: argsHash(presented) }
           });
           if (id !== undefined) return this.onceApproval(id);
-        } else if (this.windowFor(server, caller)) return { admit: true };
+        } else if (hasWindow()) return { admit: true };
       }
       return { admit: false, answer: locked('This call cannot be resumed. Start it again.') };
     }
-    if (this.windowFor(server, caller)) return { admit: true };
+    if (hasWindow()) return { admit: true };
 
     const canonical = canonicalArgs(args);
     const hash = argsHash(canonical);

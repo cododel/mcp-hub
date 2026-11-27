@@ -67,6 +67,8 @@ export const OAUTH_CLIENT_AUTH = new Set(['client_secret_basic', 'client_secret_
 export interface RemoteServerConfig extends ToolFilterConfig, PassthroughConfig, SubscriptionsConfig, UnlockConfig {
   kind: 'remote';
   transport: 'http' | 'sse';
+  managedEndpoint?: true;
+  managedOAuthId?: string;
   url: string;
   headers: Record<string, string>;
   hub: boolean;
@@ -209,7 +211,7 @@ const COMMON_KEYS = ['type', 'hub', 'allowTools', 'denyTools', 'passthrough', 's
 const LIFECYCLE_KEYS = ['keepAlive', 'idleMinutes'];
 const KNOWN_KEYS: Record<ServerConfig['kind'], ReadonlySet<string>> = {
   stdio: new Set([...COMMON_KEYS, ...LIFECYCLE_KEYS, 'command', 'args', 'env']),
-  remote: new Set([...COMMON_KEYS, 'url', 'headers', 'oauth']),
+  remote: new Set([...COMMON_KEYS, 'url', 'headers', 'oauth', 'managedEndpoint', 'managedOAuthId']),
   docker: new Set([
     ...COMMON_KEYS,
     ...LIFECYCLE_KEYS,
@@ -472,9 +474,9 @@ function parseUnlock(name: string, entry: Record<string, unknown>): UnlockConfig
     throw new ConfigError(`Server "${name}": "unlock" must be true, false or an object with "tools" and "maxMinutes"`);
   }
   const fields = value as Record<string, unknown>;
-  const unknown = Object.keys(fields).filter(key => key !== 'tools' && key !== 'maxMinutes');
+  const unknown = Object.keys(fields).filter(key => key !== 'tools' && key !== 'maxMinutes' && key !== 'windowTools');
   if (unknown.length > 0) {
-    throw new ConfigError(`Server "${name}": unknown "unlock" field(s) ${unknown.map(key => JSON.stringify(key)).join(', ')} (supported: tools, maxMinutes)`);
+    throw new ConfigError(`Server "${name}": unknown "unlock" field(s) ${unknown.map(key => JSON.stringify(key)).join(', ')} (supported: tools, maxMinutes, windowTools)`);
   }
   const tools = fields.tools === undefined ? ['*'] : validatePatterns(name, 'unlock.tools', requireStringArray(name, 'unlock.tools', fields.tools));
   if (tools.length === 0) {
@@ -484,7 +486,11 @@ function parseUnlock(name: string, entry: Record<string, unknown>): UnlockConfig
   if (!Number.isSafeInteger(maxMinutes) || (maxMinutes as number) < 0 || (maxMinutes as number) > UNLOCK_MAX_MINUTES) {
     throw new ConfigError(`Server "${name}": "unlock.maxMinutes" must be a whole number from 0 (only single calls) to ${UNLOCK_MAX_MINUTES}`);
   }
-  return { unlock: { tools, maxMinutes: maxMinutes as number } };
+  const windowTools = fields.windowTools === undefined ? undefined : requireStringArray(name, 'unlock.windowTools', fields.windowTools);
+  if (windowTools && windowTools.some(tool => tool.includes('*') || !tools.includes(tool))) {
+    throw new ConfigError(`Server "${name}": windowTools must name exact locked tools`);
+  }
+  return { unlock: { tools, maxMinutes: maxMinutes as number, ...(windowTools ? { windowTools } : {}) } };
 }
 
 function rejectLifecycle(name: string, entry: Record<string, unknown>, kind: string): void {
@@ -659,6 +665,8 @@ function parseServer(name: string, entry: Record<string, unknown>, env: NodeJS.P
       transport: type === 'sse' ? 'sse' : 'http',
       url,
       headers: expandRecord(headers, expand),
+      ...(entry.managedEndpoint === true ? { managedEndpoint: true as const } : {}),
+      ...(entry.managedEndpoint === true && typeof entry.managedOAuthId === 'string' ? { managedOAuthId: entry.managedOAuthId } : {}),
       hub,
       ...toolFilter,
       ...(oauth ? { oauth } : {})

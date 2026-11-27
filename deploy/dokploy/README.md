@@ -1,16 +1,18 @@
 # Personal MCP gateway on Dokploy
 
-Dokploy builds this checkout with its pinned Dockerfile. The image built by Dokploy is a new artifact and needs its own scan and acceptance before promotion. The first two connectors are Umami analytics and a synthetic writer. The writer prints one counter line per effect and keeps the count in memory until its process restarts.
+Dokploy builds this checkout with its pinned Dockerfile. The image built by Dokploy is a new artifact and needs its own scan and acceptance before promotion. The staging fixtures are Umami analytics and a synthetic writer. The writer prints one counter line per effect and keeps the count in memory until its process restarts.
 
 ## Deploy the production gateway
 
 1. Select `deploy/dokploy/production/compose.yaml` in a separate Dokploy **Docker Compose** project. Use the [production environment template](production/.env.example) in **Environment**. Dokploy builds the repository Dockerfile from the selected Git revision for the host architecture. The first build compiles Node with zstd 1.6.0 and needs more time and resources than a cached build. See [the image review](image-review.md).
 2. Create the shared Docker network once with `docker network create --internal mcp-private` and attach only the gateway and the intended MCP services. Declare the network as external in those Compose projects. Dokploy supplies the ingress network. The gateway ignores forwarded client IPs and uses a shared login rate limit, so changing the Traefik address needs no configuration change. Keep the same Dokploy project and `production-state` volume across updates.
-3. The default hostname is `mcp-hub.cododel.dev` and the gateway starts with an empty `mcpServers` object. To add MCPs, set `MCP_CONFIG_JSON` in **Environment** to the single-quoted, one-line JSON configuration. Add a named MCP with its private URL, `hub: false` and the allowed tools. For a Bearer credential, set the header value in JSON to `Bearer ${MCP_UPSTREAM_TOKEN}` and enter the token in the separate Environment variable. The [optional Umami example](production/config/umami.example.json) uses that variable and allows two read operations. Configure distinct credentials for additional MCP services by mapping a separate environment variable per service in Compose. Apply JSON changes with a redeploy so Compose renders the mounted config again.
+3. The default hostname is `mcp-hub.cododel.dev`. The gateway starts with an empty registry. After operator setup, open `/admin/` to register an HTTP MCP, configure its upstream authentication, test its connection, choose the published tools and publish. Production settings and upstream credentials live in the private `production-state` volume. Back up that volume with its credentials. Each published server has a separate `/mcp/<slug>` OAuth resource. Changes apply without a redeploy.
 4. In **Domains**, point each of the paths below to service `gateway` on container port `80`. Use host `mcp-hub.cododel.dev`, enable HTTPS, choose the certificate provider configured on the host and leave **Strip Path** disabled and **Internal Path** empty. Keep the list scoped to setup, OAuth and the MCP routes you intend to publish. [Dokploy Domains](https://docs.dokploy.com/docs/core/docker-compose/domains)
 5. Check **Preview Compose** for the injected Traefik routing and network. If staging currently uses the same host, switch it to `mcp-stage.cododel.dev` or stop its router before cutover. Reauthorize staging connectors on production. Check public discovery and a permitted read, then verify `/hub`, `/health` and the staging writer are unavailable through the production proxy.
 
-On first start, read the one-time setup code in **Logs**, then open `https://mcp-hub.cododel.dev/setup`. Enter the code, set a password, scan the QR code in an authenticator app and confirm its current code. The setup code is valid for 15 minutes. Restart an unconfigured gateway to refresh it. Keep bootstrap logs private and confirm the logs are excluded from external shippers. After saving, `/setup` returns 404. Wait for the next authenticator code before signing in. Use a single gateway replica.
+When upgrading from the file-configured gateway, keep a backup of the existing state volume and configuration. The console starts with its own registry. Add each previous MCP in **Servers**, test it, review its tool policies and publish. Reconnect clients using the new resource URL and approve access for that resource. Existing operator credentials on the same volume continue to work.
+
+On first start, read the one-time setup code in **Logs**, then open `https://mcp-hub.cododel.dev/setup`. Enter the code, set a password, scan the QR code in an authenticator app and confirm its current code. The setup code is valid for 15 minutes. Restart an unconfigured gateway to refresh it. Keep bootstrap logs private and confirm the logs are excluded from external shippers. After saving, `/setup` returns 404. Wait for the next authenticator code before signing in. Use a single gateway replica. If both factors are lost, run `node dist/admin.js operator recover --confirm` in the gateway container, restart the gateway, then repeat setup with its new code. This preserves the existing client authorizations.
 
 The deployment records the Git revision. The local image is produced at deploy time, and changes to the package sources can affect a rebuild. Set the optional `APT_SECURITY_EPOCH` to the current UTC date when you need to refresh the Debian package layer.
 
@@ -18,10 +20,12 @@ Create one domain entry per path for the same host:
 
 | Purpose | Paths |
 | --- | --- |
-| First-time setup | `/setup` |
+| First-time setup and console | `/setup`, `/admin` |
+| Tool approval links | `/unlock/r/` |
+| Upstream OAuth | `/upstream/callback`, `/.well-known/mcp-hub-client` |
 | OAuth | `/authorize`, `/interaction`, `/token`, `/revoke`, `/jwks` |
 | Discovery | `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource` |
-| Published MCPs | `/<name>/mcp` for each configured MCP, for example `/umami/mcp` |
+| Published MCPs | `/mcp/` covers each published slug, for example `/mcp/umami` |
 
 The discovery prefix needs to include the resource-specific suffix. The authorization and interaction prefixes need to include their browser redirect paths. Verify that Preview Compose generates these prefix matches.
 

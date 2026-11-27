@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import crypto from 'node:crypto';
 import readline from 'node:readline';
+import fs from 'node:fs';
+import path from 'node:path';
 import { AuthStore, clientLimitsFromEnv } from './auth/store.js';
 import { isSafeRedirectUri } from './auth/redirect-uri.js';
 import { clampDisplayName, logSafe } from './auth/text.js';
@@ -17,6 +19,7 @@ function usage(): never {
   console.error(
     [
       'Usage:',
+      '  mcp-hub-admin operator recover --confirm (enable setup after restart)',
       '  mcp-hub-admin clients list',
       '  mcp-hub-admin clients add --name <text> --redirect-uri <uri> [--public]',
       '  mcp-hub-admin clients revoke <client-id>   (withdraws access, keeps the registration)',
@@ -114,6 +117,16 @@ async function totpInit(args: string[]): Promise<void> {
 // Before the store: setting up an authenticator needs no data volume.
 if (group === 'totp' && action === 'init') {
   await totpInit(rest);
+  process.exit(0);
+}
+if (group === 'operator' && action === 'recover') {
+  if (!rest.includes('--confirm')) fail('Pass --confirm to remove the saved sign-in factors and enroll new ones after restarting.');
+  const file = path.join(process.env.DATA_PATH ?? '/data', 'operator.json');
+  if (!fs.existsSync(file)) fail('No saved operator credentials in DATA_PATH. Check the data volume or use /setup.');
+  const authStore = new AuthStore(path.dirname(file), clientLimitsFromEnv());
+  authStore.resetOperatorBrowserSessions();
+  fs.unlinkSync(file);
+  console.log('Restart the gateway and use the new one-time setup code from its logs. OAuth clients and server settings are retained.');
   process.exit(0);
 }
 // The same limits the hub runs with, so a prune here removes exactly what the
@@ -314,7 +327,7 @@ if (group === 'unlock' && (action === 'grant' || action === 'revoke')) {
   const configPath = process.env.CONFIG_PATH ?? '/config/mcp.json';
   let config;
   try {
-    config = loadConfig(configPath);
+    config = loadConfig(configPath, process.env, { expand: process.env.MANAGED_CONSOLE !== 'true' });
   } catch (error) {
     fail(`Cannot read ${configPath}: ${(error as Error).message}`);
   }
@@ -338,7 +351,7 @@ if (group === 'upstream') {
   const configPath = process.env.CONFIG_PATH ?? '/config/mcp.json';
   let config;
   try {
-    config = loadConfig(configPath);
+    config = loadConfig(configPath, process.env, { expand: process.env.MANAGED_CONSOLE !== 'true' });
   } catch (error) {
     console.error(`Cannot read ${configPath}: ${(error as Error).message}`);
     process.exit(1);
@@ -382,9 +395,9 @@ if (group === 'upstream') {
     console.error('Waiting for the upstream to redirect back…');
     // The callback lands on the hub, in another process, and writes the tokens
     // to the same state file. Each poll is a stat, so this stays cheap.
-    const before = store.getUpstreamCredentials(name, auth.fingerprint)?.obtainedAt ?? 0;
+    const before = store.getUpstreamCredentials(auth.identity.serverName, auth.fingerprint)?.obtainedAt ?? 0;
     for (;;) {
-      const record = store.getUpstreamCredentials(name, auth.fingerprint);
+      const record = store.getUpstreamCredentials(auth.identity.serverName, auth.fingerprint);
       if (record?.tokens && record.obtainedAt >= before) {
         console.log(JSON.stringify({ server: name, authorized: true }, null, 2));
         process.exit(0);
@@ -414,7 +427,7 @@ if (group === 'upstream') {
     } catch (error) {
       fail((error as Error).message);
     }
-    const record = store.getUpstreamCredentials(name, auth.fingerprint);
+    const record = store.getUpstreamCredentials(auth.identity.serverName, auth.fingerprint);
     console.log(
       JSON.stringify(
         {
@@ -433,7 +446,7 @@ if (group === 'upstream') {
     // Best effort at the upstream, unconditional locally: a third party being
     // unreachable must never leave a credential behind here.
     const problems = await auth.revokeRemotely().catch(error => [(error as Error).message]);
-    const forgotten = store.forgetUpstreamCredentials(name);
+    const forgotten = store.forgetUpstreamCredentials(auth.identity.serverName);
     // A revocation failure can carry the authorization server's own text.
     for (const problem of problems) console.error(`Upstream revocation: ${logSafe(problem)}`);
     console.log(JSON.stringify({ server: name, forgotten, revokedAtUpstream: problems.length === 0 }, null, 2));

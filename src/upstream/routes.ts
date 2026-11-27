@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import type { Response } from 'express';
+import type { ConsoleConnections } from '../console/connections.js';
 import type { AuthStore } from '../auth/store.js';
 import { readSignedPayload } from '../auth/signed-token.js';
 import { renderPage, escapeHtml } from '../auth/page.js';
@@ -41,11 +42,13 @@ export interface UpstreamState {
 export interface UpstreamRoutesOptions {
   store: AuthStore;
   registry: UpstreamAuthRegistry;
+  consoleConnections?: ConsoleConnections;
   supervisor: Supervisor;
   watcher: ConfigWatcher;
   externalUrl: string;
   /** The two-factor mode the operator's session cookie was signed under; empty when off. */
   sessionScope?: string;
+  adminSession?: (cookie: string | undefined) => boolean;
 }
 
 const page = (res: Response, status: number, title: string, body: string): void => {
@@ -69,8 +72,19 @@ export function createUpstreamRoutes(options: UpstreamRoutesOptions): Router {
   // for it more than once per login.
   router.get(`/${UPSTREAM_CLIENT_METADATA_PREFIX}/:id.json`, earlyRateLimit(15 * 60_000, 60, 600), async (req, res) => {
     const wanted = String(req.params.id);
+    const managed = options.consoleConnections?.oauthManagers().find(auth =>
+      auth.identity.oauth.mode === 'cimd' && clientDocumentId(auth.identity.serverName, store.cookieSecret) === wanted
+    );
+    if (managed) {
+      const {identity} = managed;
+      res.json({
+        client_id: clientMetadataUrl(externalUrl, identity.serverName, store.cookieSecret),
+        ...hubClientMetadata(identity, identity.oauth.clientAuth === 'private_key_jwt' ? await managed.provider().publicJwk() : undefined)
+      });
+      return;
+    }
     for (const [name, server] of watcher.current) {
-      if (server.kind !== 'remote' || server.oauth?.mode !== 'cimd') continue;
+      if (server.kind !== 'remote' || server.managedEndpoint || server.oauth?.mode !== 'cimd') continue;
       if (clientDocumentId(name, store.cookieSecret) !== wanted) continue;
       const identity = { serverName: name, serverUrl: server.url, oauth: server.oauth, externalUrl };
       const provider = new UpstreamAuthProvider(identity, store);
@@ -99,7 +113,7 @@ export function createUpstreamRoutes(options: UpstreamRoutesOptions): Router {
     // Proving the browser belongs to the operator, not just to whoever ended up
     // holding the redirect. The session cookie rides along because the upstream
     // sends a top-level navigation and the cookie is SameSite=Lax.
-    if (readSessionCookie(cookie, store.cookieSecret, secure, options.sessionScope) === undefined) {
+    if (!(options.adminSession?.(cookie) || readSessionCookie(cookie, store.cookieSecret, secure, store.operatorSessionScope(options.sessionScope ?? '')))) {
       page(res, 401, 'Not signed in', 'Sign in to this hub in the same browser, then run the login again.');
       return;
     }
@@ -111,7 +125,7 @@ export function createUpstreamRoutes(options: UpstreamRoutesOptions): Router {
       return;
     }
     if (typeof query.error === 'string') {
-      console.warn(`mcp-hub: upstream login for ${logSafe(login.serverName)} was declined: ${logSafe(query.error)}`);
+      console.warn(`mcp-hub: upstream login for ${logSafe(login.serverName)} was declined`);
       // An OAuth error code is a short token; anything else is a page written
       // by whoever answered as the upstream, and it does not get to write ours.
       page(res, 400, 'Authorization declined', `The upstream reported "${logSafe(query.error, 80)}". Nothing was changed.`);
@@ -122,7 +136,7 @@ export function createUpstreamRoutes(options: UpstreamRoutesOptions): Router {
       page(res, 400, 'No authorization code', 'The upstream did not send a code. Start the login again.');
       return;
     }
-    const auth = registry.get(login.serverName);
+    const auth = options.consoleConnections?.oauthManagers().find(manager => manager.identity.serverName === login.serverName) ?? registry.get(login.serverName);
     if (!auth) {
       page(res, 400, 'Unknown server', `"${login.serverName}" no longer has an OAuth configuration.`);
       return;
@@ -132,13 +146,15 @@ export function createUpstreamRoutes(options: UpstreamRoutesOptions): Router {
     } catch (error) {
       // Never the response body — an OAuth error can carry a token or an
       // assertion. The reason goes to the log, the page says only that it failed.
-      console.error(`mcp-hub: upstream login for ${logSafe(login.serverName)} failed: ${logSafe((error as Error).message)}`);
+      const reason = options.consoleConnections ? 'provider exchange failed' : logSafe((error as Error).message);
+      console.error(`mcp-hub: upstream login for ${logSafe(login.serverName)} failed: ${reason}`);
       page(res, 400, 'Login failed', 'The upstream refused the exchange. The hub log has the reason.');
       return;
     }
     console.log(`mcp-hub: upstream login for ${logSafe(login.serverName)} succeeded`);
     // Bring the server back without waiting for it.
-    supervisor.get(login.serverName)?.reauthorize();
+    const managedSlug = [...watcher.current].find(([, config]) => config.kind === 'remote' && config.managedOAuthId === login.serverName)?.[0];
+    supervisor.get(managedSlug ?? login.serverName)?.reauthorize();
     page(res, 200, 'Upstream authorized', `${login.serverName} is authorized. You can close this window.`);
   }
 

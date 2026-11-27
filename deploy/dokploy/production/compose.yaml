@@ -18,22 +18,16 @@ services:
     environment:
       EXTERNAL_URL: https://${GATEWAY_HOST:-mcp-hub.cododel.dev}
       OPERATOR_SETUP: web
+      MANAGED_CONSOLE: "true"
       RESOURCE_BOUND_TOKENS: "true"
       CLIENT_REGISTRATION: cimd
       CIMD_ALLOWED_ORIGINS: https://chatgpt.com
-      CONFIG_PATH: /app/mcp.json
-      MCP_UPSTREAM_TOKEN: ${MCP_UPSTREAM_TOKEN:-}
-    configs:
-      - source: mcp-config
-        target: /app/mcp.json
+      CONFIG_PATH: /data/mcp.json
     volumes:
       - production-state:/data
-    networks: [upstreams]
-
-configs:
-  mcp-config:
-    content: >-
-      ${MCP_CONFIG_JSON:-{"mcpServers":{}}}
+    networks:
+      upstreams:
+        interface_name: mcpprivate
 
 networks:
   upstreams:

@@ -8,7 +8,7 @@ import request from 'supertest';
 import { z } from 'zod';
 import { importJWK, jwtVerify } from 'jose';
 import { McpServer } from '@modelcontextprotocol/server';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionCookie } from '../src/auth/session.js';
 import { createHub } from '../src/index.js';
 import { createRoute, handleMcpRequest } from '../src/proxy.js';
@@ -17,6 +17,11 @@ import { signPayload } from '../src/auth/signed-token.js';
 import { UpstreamAuth } from '../src/upstream/auth.js';
 import { UpstreamAuthProvider, clientDocumentId, clientMetadataUrl, credentialFingerprint, hubClientMetadata, sameIssuer } from '../src/upstream/provider.js';
 import { requireOAuthServer, startUpstreamLogin, upstreamStatus } from '../src/upstream/login.js';
+import { ConsoleConnections } from '../src/console/connections.js';
+import * as network from '../src/console/network.js';
+import { ConfigWatcher } from '../src/config.js';
+import { Supervisor, UpstreamAuthRegistry } from '../src/supervisor.js';
+import { createUpstreamRoutes } from '../src/upstream/routes.js';
 import { loadConfig } from '../src/config.js';
 
 /**
@@ -47,6 +52,7 @@ interface FakeUpstream {
   reset: () => void;
   tokenRequests: () => Recorded[];
   options: {
+    publicOrigin?: string;
     supportsCimd: boolean;
     rotateRefreshToken: boolean;
     /** Refresh tokens the upstream has already retired. */
@@ -75,7 +81,7 @@ async function startFakeUpstream(): Promise<FakeUpstream> {
   app.use(express.json());
   app.use(express.urlencoded({ extended: false }));
 
-  const base = (): string => `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const base = (): string => options.publicOrigin ?? `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   app.get('/.well-known/oauth-protected-resource', (req, res) => {
     record(req);
@@ -195,6 +201,7 @@ async function startFakeUpstream(): Promise<FakeUpstream> {
       calls.length = 0;
       challenges.clear();
       registrations.clear();
+      options.publicOrigin = undefined;
       options.supportsCimd = false;
       options.rotateRefreshToken = true;
       options.retired.clear();
@@ -1115,4 +1122,52 @@ describe('status reporting', () => {
       await hub.supervisor.stop();
     }
   });
+});
+
+it('authorizes a new unpublished console MCP through its staged CIMD document and one-time callback', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, 'operator-'));
+  const configFile = path.join(dir, 'connections.json');
+  ConsoleConnections.initialize(configFile);
+  const store = new AuthStore(dir);
+  const externalUrl = 'https://hub.example';
+  const connections = new ConsoleConnections(configFile, store, externalUrl);
+  upstream.options.publicOrigin = 'https://provider.example';
+  upstream.options.supportsCimd = true;
+  // The fixture has no public DNS or TLS certificate; only the wire destination
+  // is translated. Discovery, registration, PKCE and MCP negotiation are real.
+  const local = (url: string) => url.replace(upstream.options.publicOrigin!, 'http://127.0.0.1:' + upstream.port);
+  const wire = vi.spyOn(network, 'managedFetch').mockImplementation(() => (input, init) =>
+    fetch(local(input instanceof Request ? input.url : String(input)), init)
+  );
+  try {
+    const tested = await connections.test({
+      slug: 'research', name: 'Research', url: upstream.options.publicOrigin + '/mcp', auth: 'oauth',
+      oauth: {mode:'cimd',grant:'authorization_code',scopes:[]}
+    });
+    expect(tested.authorizationUrl).toBeDefined();
+    expect(connections.list()).toEqual([]);
+    expect(() => connections.publish(tested.ticket, {})).toThrow(/Test/);
+    const app = express();
+    const config = loadConfig(configFile);
+    app.use(createUpstreamRoutes({
+      store, registry: new UpstreamAuthRegistry(store, externalUrl), supervisor: new Supervisor(config),
+      watcher: new ConfigWatcher(configFile, config), externalUrl, consoleConnections: connections,
+      adminSession: cookie => cookie === 'operator=test-session'
+    }));
+    const authorization = new URL(tested.authorizationUrl!);
+    const document = new URL(authorization.searchParams.get('client_id')!);
+    expect((await request(app).get(document.pathname).expect(200)).body.client_id).toBe(document.href);
+    const query = await (await fetch(local(authorization.href))).json();
+    await request(app).get('/upstream/callback').set('Cookie','operator=test-session').query(query).expect(200);
+    await request(app).get('/upstream/callback').set('Cookie','operator=test-session').query(query).expect(400);
+    expect((await connections.finishTest(tested.ticket)).tools).toEqual(['upstream_echo']);
+    connections.publish(tested.ticket,{upstream_echo:'allow'});
+    const reloaded = new ConsoleConnections(configFile,store,externalUrl);
+    expect(reloaded.list()).toHaveLength(1);
+    expect(upstreamStatus(store,loadConfig(configFile,{}, {expand:false}),'research')).toMatchObject([{server:'research',state:'authorized'}]);
+    expect(JSON.stringify(reloaded.list())).not.toContain('access-');
+    expect((await request(app).get(document.pathname).expect(200)).body.client_id).toBe(document.href);
+  } finally {
+    wire.mockRestore();
+  }
 });

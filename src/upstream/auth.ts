@@ -1,4 +1,5 @@
 import { discoverOAuthServerInfo, exchangeAuthorization, refreshAuthorization, startAuthorization } from '@modelcontextprotocol/client';
+import { managedFetch } from '../console/network.js';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import type { OAuthDiscoveryState, OAuthClientInformation, OAuthTokens } from '@modelcontextprotocol/client';
@@ -57,13 +58,13 @@ function issuerOf(discovery: OAuthDiscoveryState): string {
   return discovery.authorizationServerMetadata?.issuer ?? String(discovery.authorizationServerUrl);
 }
 
+const activeRefreshes = new WeakMap<AuthStore, Map<string, Promise<void>>>();
+
 export class UpstreamAuth {
   readonly identity: UpstreamIdentity;
   /** Which configuration a stored credential has to belong to. */
   readonly fingerprint: string;
-  /** Collapses concurrent token work into one request. Without it a burst of
-   *  tool calls would each refresh with the same rotating token. */
-  private inFlight?: Promise<void>;
+
   /**
    * Whether the authorization server may live on a private address.
    *
@@ -82,7 +83,7 @@ export class UpstreamAuth {
     private readonly store: AuthStore,
     externalUrl: string
   ) {
-    this.identity = { serverName, serverUrl: config.url, oauth: config.oauth!, externalUrl };
+    this.identity = { serverName: config.managedOAuthId ?? serverName, serverUrl: config.url, oauth: config.oauth!, externalUrl };
     this.fingerprint = credentialFingerprint(this.identity);
   }
 
@@ -132,6 +133,10 @@ export class UpstreamAuth {
    *  headers, no bearer, address-checked, pinned, capped, no redirects. */
   private async asFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
     const url = new URL(input instanceof Request ? input.url : String(input));
+    if (this.config.managedEndpoint) {
+      const response = await managedFetch(new URL(this.config.url), true)(url, { ...init, signal: AbortSignal.timeout(AS_TIMEOUT_MS) });
+      return boundedResponse(response, AS_MAX_BYTES);
+    }
     const allowPrivate = await this.privateAllowed();
     if (url.username || url.password || (url.protocol !== 'https:' && !(allowPrivate && url.protocol === 'http:'))) {
       throw new Error('upstream OAuth endpoints must use HTTPS (HTTP is allowed only for private upstreams) without URL credentials');
@@ -289,11 +294,19 @@ export class UpstreamAuth {
     } else if (!options.force && usable) {
       return;
     }
-    if (this.inFlight) return this.inFlight;
-    this.inFlight = this.obtain(true).finally(() => {
-      this.inFlight = undefined;
-    });
-    return this.inFlight;
+    // The operator's catalog probe and the live supervisor may hold separate
+    // managers for the same credential. A rotating refresh token is single-use.
+    let pending = activeRefreshes.get(this.store);
+    if (!pending) {
+      pending = new Map();
+      activeRefreshes.set(this.store, pending);
+    }
+    const key = JSON.stringify([this.identity.serverName, this.fingerprint]);
+    const existing = pending.get(key);
+    if (existing) return existing;
+    const obtaining = this.obtain(true).finally(() => pending.delete(key));
+    pending.set(key, obtaining);
+    return obtaining;
   }
 
   private async obtain(force: boolean): Promise<void> {
@@ -477,15 +490,17 @@ export class UpstreamAuth {
    * aimed at the authorization server takes the guarded path instead, and is
    * never shown a header or a token belonging to the upstream.
    */
-  createFetch(): typeof fetch {
+  createFetch(signal?: AbortSignal): typeof fetch {
     const upstreamOrigin = new URL(this.identity.serverUrl).origin;
     // Data-plane redirects stay within the upstream's origin, three at most;
     // the control plane refuses them outright in asFetch.
-    const dataPlane = boundedRedirectFetch(upstreamOrigin);
+    const dataPlane = boundedRedirectFetch(upstreamOrigin, this.config.managedEndpoint ? managedFetch(new URL(this.config.url)) : fetch);
     return async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
+      if (signal) init = { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal };
       const isControlPlane = url.origin !== upstreamOrigin || url.pathname.startsWith('/.well-known/');
-      if (isControlPlane) return this.asFetch(url, init);
+      if (this.config.managedEndpoint && url.origin !== upstreamOrigin) throw new Error('Cross-origin upstream request refused.');
+      if (!this.config.managedEndpoint && isControlPlane) return this.asFetch(url, init);
 
       const send = async (): Promise<{ response: Response; token?: string }> => {
         const headers = new Headers(init?.headers);

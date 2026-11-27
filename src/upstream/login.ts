@@ -82,8 +82,8 @@ export function upstreamStatus(store: AuthStore, config: HubConfig, only?: strin
     // Reading through the manager applies the fingerprint check, so a record
     // left over from a previous configuration shows up as `stale` rather than
     // as a working credential.
-    const current = store.getUpstreamCredentials(name, auth.fingerprint);
-    const record: UpstreamCredentials | undefined = current ?? stored[name];
+    const current = store.getUpstreamCredentials(auth.identity.serverName, auth.fingerprint);
+    const record: UpstreamCredentials | undefined = current ?? stored[auth.identity.serverName];
     rows.push({
       server: name,
       mode: server.oauth.mode,
@@ -95,7 +95,7 @@ export function upstreamStatus(store: AuthStore, config: HubConfig, only?: strin
       hasRefreshToken: typeof (current?.tokens as { refresh_token?: string } | undefined)?.refresh_token === 'string',
       ...(current?.accessTokenValidUntil ? { accessTokenValidUntil: new Date(current.accessTokenValidUntil * 1000).toISOString() } : {}),
       ...(current?.obtainedAt ? { obtainedAt: new Date(current.obtainedAt * 1000).toISOString() } : {}),
-      loginPending: pendingFor.has(name)
+      loginPending: pendingFor.has(auth.identity.serverName)
     });
   }
   if (only && rows.length === 0) throw new UpstreamCommandError(`Unknown server, or it has no "oauth" block: ${only}`);

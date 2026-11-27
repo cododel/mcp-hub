@@ -34,7 +34,7 @@ describe('unlock in mcp.json', () => {
     ['yes', '"unlock" must be true, false or an object'],
     [[], '"unlock" must be true, false or an object'],
     [1, '"unlock" must be true, false or an object'],
-    [{ tool: ['x'] }, 'unknown "unlock" field(s) "tool" (supported: tools, maxMinutes)'],
+    [{ tool: ['x'] }, 'unknown "unlock" field(s) "tool" (supported: tools, maxMinutes, windowTools)'],
     [{ tools: [] }, '"unlock.tools" must name at least one tool'],
     [{ tools: 'x' }, '"unlock.tools" must be an array of strings'],
     [{ tools: [''] }, '"unlock.tools" must not contain an empty string'],
@@ -45,6 +45,14 @@ describe('unlock in mcp.json', () => {
     [{ maxMinutes: '60' }, '"unlock.maxMinutes" must be a whole number from 0']
   ])('refuses %j', (unlock, message) => {
     expect(() => parse(unlock)).toThrowError(message);
+  });
+
+  it('restricts timed approvals to exact configured tools', () => {
+    const policy = parse({ tools: ['edit', 'publish'], windowTools: ['edit'], maxMinutes: 15 }).unlock!;
+    expect(durationChoices(policy, true, 'edit')).toEqual(['once', 15]);
+    expect(durationChoices(policy, true, 'publish')).toEqual(['once']);
+    expect(durationChoices(policy, false)).toEqual([]);
+    expect(() => parse({ tools: ['edit'], windowTools: ['other'] })).toThrow('exact locked tools');
   });
 
   it('works on every kind of server', () => {

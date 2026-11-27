@@ -38,13 +38,14 @@ export function loadOperatorCredentials(file: string): OperatorCredentials | und
   return { passwordHash: value.passwordHash, totpSecret: value.totpSecret };
 }
 
-function saveOperatorCredentials(file: string, credentials: OperatorCredentials): void {
+export function saveOperatorCredentials(file: string, credentials: OperatorCredentials, replace = false): void {
   const directory = fs.mkdtempSync(path.join(path.dirname(file), '.operator-'));
   const temporary = path.join(directory, 'credentials');
   try {
     fs.writeFileSync(temporary, JSON.stringify(credentials) + '\n', { mode: 0o600, flag: 'wx', flush: true });
-    // Publish a complete file atomically and leave any existing operator intact.
-    fs.linkSync(temporary, file);
+    // Initial enrollment must never overwrite an operator created by another request.
+    if (replace) fs.renameSync(temporary, file);
+    else fs.linkSync(temporary, file);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -57,17 +58,17 @@ function matches(value: unknown, expected: string): boolean {
   return received.length === secret.length && crypto.timingSafeEqual(received, secret);
 }
 
-function codeForm(message = ''): string {
+function codeForm(managed: boolean, message = ''): string {
   return renderPage('Set up mcp-hub', `<form method="post" action="/setup">
     <h1>Set up mcp-hub</h1>
     <p>Enter the one-time setup code from the container logs.</p>
     <p role="alert">${escapeHtml(message)}</p>
     <label>Setup code <input name="setupCode" type="password" required autocomplete="off"></label>
     <button type="submit">Continue</button>
-  </form>`);
+  </form>`, managed);
 }
 
-function credentialsForm(ticket: string, secret: string, account: string, message = ''): string {
+function credentialsForm(ticket: string, secret: string, account: string, managed: boolean, message = ''): string {
   return renderPage('Set operator credentials', `<form method="post" action="/setup">
     <h1>Set operator credentials</h1>
     <p>Scan this QR code with your authenticator app, then enter the current code.</p>
@@ -79,10 +80,10 @@ function credentialsForm(ticket: string, secret: string, account: string, messag
     <label>Confirm password <input name="confirmation" type="password" required autocomplete="new-password"></label>
     <label>Authenticator code <input name="totp" type="text" required inputmode="numeric" autocomplete="one-time-code"></label>
     <button type="submit">Save credentials</button>
-  </form>`);
+  </form>`, managed);
 }
 
-export function createOperatorSetupRoutes(file: string, origin: string, factors: OperatorFactors, store: AuthStore): Router {
+export function createOperatorSetupRoutes(file: string, origin: string, factors: OperatorFactors, store: AuthStore, managed = false): Router {
   const router = Router();
   let code: string | undefined = crypto.randomBytes(16).toString('hex');
   let pending: { ticket: string; secret: string } | undefined;
@@ -95,13 +96,13 @@ export function createOperatorSetupRoutes(file: string, origin: string, factors:
     if (Date.now() >= expiresAt) {
       code = undefined;
       pending = undefined;
-      res.status(410).send(renderPage('Setup expired', '<p>Restart the unconfigured gateway for a new setup code.</p>'));
+      res.status(410).send(renderPage('Setup expired', '<p>Restart the unconfigured gateway for a new setup code.</p>', managed));
       return;
     }
     next();
   });
   router.get('/', (_req, res) => {
-    res.send(codeForm());
+    res.send(codeForm(managed));
   });
   async function submit(req: express.Request, res: express.Response): Promise<void> {
     if (req.get('origin') !== origin) { res.sendStatus(403); return; }
@@ -109,36 +110,39 @@ export function createOperatorSetupRoutes(file: string, origin: string, factors:
     if (code && matches(setupCode, code)) {
       code = undefined;
       pending = { ticket: crypto.randomBytes(32).toString('hex'), secret: generateTotpSecret() };
-      res.send(credentialsForm(pending.ticket, pending.secret, account));
+      res.send(credentialsForm(pending.ticket, pending.secret, account, managed));
       return;
     }
     const session = pending;
     if (!session || !matches(ticket, session.ticket)) {
-      res.status(403).send(codeForm('Setup code or session invalid. Restart the unconfigured gateway if you lost the form.'));
+      res.status(403).send(codeForm(managed, 'Setup code or session invalid. Restart the unconfigured gateway if you lost the form.'));
       return;
     }
     if (typeof password !== 'string' || password !== confirmation || password.length < 12 || Buffer.byteLength(password) > 72) {
-      res.status(400).send(credentialsForm(session.ticket, session.secret, account, 'Use matching passwords with at least 12 characters and at most 72 UTF-8 bytes.'));
+      res.status(400).send(credentialsForm(session.ticket, session.secret, account, managed, 'Use matching passwords with at least 12 characters and at most 72 UTF-8 bytes.'));
       return;
     }
     const key = parseTotpSecret(session.secret).key;
     const step = key && typeof totp === 'string' ? verifyTotp(key, totp, Date.now()) : undefined;
     if (step === undefined) {
-      res.status(400).send(credentialsForm(session.ticket, session.secret, account, 'Enter a current authenticator code.'));
+      res.status(400).send(credentialsForm(session.ticket, session.secret, account, managed, 'Enter a current authenticator code.'));
       return;
     }
     const passwordHash = await bcrypt.hash(password, 12);
     if (factors.enabled || pending !== session) { res.sendStatus(404); return; }
     if (Date.now() >= expiresAt) { res.sendStatus(410); return; }
     if (!store.acceptTotpStep(step)) {
-      res.status(400).send(credentialsForm(session.ticket, session.secret, account, 'Wait for the next authenticator code.'));
+      res.status(400).send(credentialsForm(session.ticket, session.secret, account, managed, 'Wait for the next authenticator code.'));
       return;
     }
     const credentials = { passwordHash, totpSecret: session.secret };
     saveOperatorCredentials(file, credentials);
     pending = undefined;
     factors.configure({ ...credentials, twoFactor: 'totp' });
-    res.send(renderPage('Setup complete', '<main class="card"><h1>Setup complete</h1><p>Connect your MCP client to sign in with your new credentials. Use the next authenticator code.</p></main>'));
+    const next = managed
+      ? '<p>Use the next authenticator code to sign in.</p><a href="/admin/">Open MCP Hub</a>'
+      : '<p>Connect your MCP client to sign in with your new credentials. Use the next authenticator code.</p>';
+    res.send(renderPage('Setup complete', `<main class="card"><h1>Setup complete</h1>${next}</main>`, managed));
   }
   router.post('/', earlyRateLimit(60_000, 20, 20), express.urlencoded({ extended: false, limit: '4kb' }),
     (req, res, next) => { submit(req, res).catch(next); });

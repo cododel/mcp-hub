@@ -7,7 +7,7 @@ import type { ClientIdentity } from './page.js';
  * cookie and a code, so it must never be submitted on the user's behalf:
  * the CSRF token ties the form to their session.
  */
-export function renderConsentPage(requestToken: string, csrfToken: string, redirectUri: string, identity: ClientIdentity = {}): string {
+export function renderConsentPage(requestToken: string, csrfToken: string, redirectUri: string, identity: ClientIdentity = {}, managed = false): string {
   return renderPage(
     'mcp-hub authorization',
     `<form method="post" action="consent">
@@ -19,6 +19,7 @@ ${renderIdentity(redirectUri, identity)}
   <input type="hidden" name="csrf" value="${escapeHtml(csrfToken)}">
   <button type="submit" name="action" value="approve">Approve</button>
   <button type="submit" name="action" value="deny" class="secondary">Deny</button>
-</form>`
+</form>`,
+    managed
   );
 }

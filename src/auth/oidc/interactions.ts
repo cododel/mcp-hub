@@ -26,12 +26,14 @@ export interface OidcInteractionOptions {
   /** The hub's shared factors; built from the fields above when absent. */
   factors?: OperatorFactors;
   cimd?: CimdResolver;
+  managedConsole?: boolean;
   /**
    * The canonicalisation buildOidcProvider uses, so an approval is recorded
    * under the key loadExistingGrant looks up. Without it the raw resource is
    * stored, which still matches, but `/x` and `/x/mcp` count as two.
    */
   resolveResource?: (resource: URL) => URL | undefined;
+  onApproval?: (resource: string) => void;
 }
 
 /** The resources the page showed under "Requested access", in the form
@@ -96,7 +98,7 @@ export function createOidcInteractionRoutes(options: OidcInteractionOptions): Ro
       ? 'Sign-in is disabled: two-factor login is on, but this hub has no usable TOTP secret configured.'
       : 'Sign-in is disabled: this hub has no usable operator password configured.';
   const wrongFactors = factors.requiresCode ? 'Wrong password or code' : 'Wrong password';
-  const sessionScope = factors.requiresCode ? 'totp' : '';
+  const sessionScope = () => store.operatorSessionScope(factors.requiresCode ? 'totp' : '');
 
   /** What the page may say about who is asking, and what it must not claim. */
   const identityOf = async (clientId: string, resource?: string) => {
@@ -133,10 +135,10 @@ export function createOidcInteractionRoutes(options: OidcInteractionOptions): Ro
           res
             .status(factors.enabled ? 200 : 503)
             .type('html')
-            .send(renderLoginPage(details.uid, redirectUri, identity, factors.enabled ? undefined : disabledNotice, factors.requiresCode));
+            .send(renderLoginPage(details.uid, redirectUri, identity, factors.enabled ? undefined : disabledNotice, factors.requiresCode, options.managedConsole));
           return;
         }
-        const session = readSessionCookie(req.headers.cookie, store.cookieSecret, secure, sessionScope);
+        const session = readSessionCookie(req.headers.cookie, store.cookieSecret, secure, sessionScope());
         if (!session) {
           expired(res, 401, 'Session expired. Close this window and connect again.');
           return;
@@ -144,7 +146,7 @@ export function createOidcInteractionRoutes(options: OidcInteractionOptions): Ro
         res
           .status(200)
           .type('html')
-          .send(renderConsentPage(details.uid, csrfToken(session, store.cookieSecret), redirectUri, identity));
+          .send(renderConsentPage(details.uid, csrfToken(session, store.cookieSecret), redirectUri, identity, options.managedConsole));
       } catch {
         // interactionDetails throws for an unknown or expired uid, which is not
         // an error worth a stack trace: the window was left open too long.
@@ -192,7 +194,7 @@ export function createOidcInteractionRoutes(options: OidcInteractionOptions): Ro
               : verdict.outcome === 'replayed_code'
                 ? [401, 'This code was already used. Wait for the next one.']
                 : [401, wrongFactors];
-        res.status(status).type('html').send(renderLoginPage(details.uid, redirectUri, identity, message, factors.requiresCode));
+        res.status(status).type('html').send(renderLoginPage(details.uid, redirectUri, identity, message, factors.requiresCode, options.managedConsole));
         return;
       }
 
@@ -204,13 +206,14 @@ export function createOidcInteractionRoutes(options: OidcInteractionOptions): Ro
       const clientName = (client?.metadata() as Record<string, unknown> | undefined)?.client_name;
       const resources = canonicalizeRequestedResources(params.resource, options);
       store.saveApproval(clientId, redirectUri, typeof clientName === 'string' ? clientName : undefined, resources);
+      for (const resource of resources) options.onApproval?.(resource);
       console.log(`mcp-hub: approved OAuth client ${logSafe(clientId)} for ${logSafe(redirectUri)}`);
 
       // `__Host-` behind HTTPS: the browser then refuses the cookie from any
       // other origin, path or domain, so nobody can fix a session into this
       // browser from a sibling host. No `domain`, and `path: '/'`, are what the
       // prefix requires.
-      res.cookie(sessionCookieName(secure), createSessionCookie(store.cookieSecret, sessionScope), {
+      res.cookie(sessionCookieName(secure), createSessionCookie(store.cookieSecret, sessionScope()), {
         httpOnly: true,
         secure,
         sameSite: 'lax',
@@ -238,7 +241,7 @@ export function createOidcInteractionRoutes(options: OidcInteractionOptions): Ro
         expired(res, 400, 'Authorization request expired. Close this window and connect again.');
         return;
       }
-      const session = readSessionCookie(req.headers.cookie, store.cookieSecret, secure, sessionScope);
+      const session = readSessionCookie(req.headers.cookie, store.cookieSecret, secure, sessionScope());
       if (!session) {
         expired(res, 401, 'Session expired. Close this window and connect again.');
         return;
@@ -260,6 +263,7 @@ export function createOidcInteractionRoutes(options: OidcInteractionOptions): Ro
       const clientName = (client?.metadata() as Record<string, unknown> | undefined)?.client_name;
       const resources = canonicalizeRequestedResources(params.resource, options);
       store.saveApproval(clientId, String(params.redirect_uri ?? ''), typeof clientName === 'string' ? clientName : undefined, resources);
+      for (const resource of resources) options.onApproval?.(resource);
       console.log(`mcp-hub: approved OAuth client ${logSafe(clientId)} for ${logSafe(String(params.redirect_uri ?? ''))}`);
       // The grant itself is minted by loadExistingGrant on the resumed request,
       // which is the same code path an already-approved client takes.

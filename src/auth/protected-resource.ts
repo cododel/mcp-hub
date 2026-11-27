@@ -6,6 +6,7 @@ export interface ProtectedResourceOptions {
   /** `URL.href` form, byte-identical to the AS metadata issuer. */
   externalUrl: string;
   resourceName?: string;
+  isPublishedPath?: (path: string) => boolean;
 }
 
 /**
@@ -40,6 +41,10 @@ export function createProtectedResourceRoutes(options: ProtectedResourceOptions)
 
   router.get('/.well-known/oauth-protected-resource/{*splat}', (req, res) => {
     const suffix = req.path.replace('/.well-known/oauth-protected-resource', '');
+    if (options.isPublishedPath && !options.isPublishedPath(suffix)) {
+      res.sendStatus(404);
+      return;
+    }
     res.json({
       resource: issuerUrl.origin + suffix,
       authorization_servers: [options.externalUrl],

@@ -1,8 +1,13 @@
 import type { HubConfig } from '../config.js';
 
 /** Canonical MCP resource identifiers use /hub or /<name>/mcp. */
-export function canonicalResourceUrl(resource: URL, origin: string, config: HubConfig): URL | undefined {
+export function canonicalResourceUrl(resource: URL, origin: string, config: HubConfig, managed = false): URL | undefined {
   if (resource.origin !== origin || resource.username || resource.password || resource.search || resource.hash) return undefined;
+
+  if (managed) {
+    const match = /^\/mcp\/([a-z0-9][a-z0-9-]*)$/.exec(resource.pathname);
+    return match && config.has(match[1]) ? resource : undefined;
+  }
 
   if (resource.pathname === '/hub' || resource.pathname === '/hub/mcp') return new URL('/hub', origin);
 
@@ -26,6 +31,7 @@ export function approvalResourceKey(resource: string, issuer: string, canonicali
   }
 }
 
-export function resourceUrlForRoute(origin: string, name: string): URL {
+export function resourceUrlForRoute(origin: string, name: string, managed = false): URL {
+  if (managed) return new URL(`/mcp/${name}`, origin);
   return new URL(name === 'hub' ? '/hub' : `/${name}/mcp`, origin);
 }

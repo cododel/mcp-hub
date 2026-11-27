@@ -1,5 +1,12 @@
 #!/usr/bin/env node
 import path from 'node:path';
+import { isListenRequest } from './subscriptions.js';
+import { ManagedStreams } from './console/streams.js';
+import { createConsoleAccess } from './console/access.js';
+import { ConsoleActivity } from './console/activity.js';
+import { consolePages, connectionApi, consoleApiError } from './console/routes.js';
+import type { ToolCallObserver } from './proxy.js';
+import { ConsoleConnections } from './console/connections.js';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { requireBearerAuth } from '@modelcontextprotocol/express';
@@ -41,6 +48,7 @@ export interface HubOptions {
   configPath: string;
   dataPath: string;
   webOperatorSetup?: boolean;
+  managedConsole?: boolean;
   passwordHash?: string;
   password?: string;
   /** `totp` asks for a one-time code at every sign-in and unlock. Defaults to off. */
@@ -101,8 +109,13 @@ export async function createHub(options: HubOptions) {
   if (!/^\d+(?:b|kb|mb)$/i.test(options.mcpBodyLimit ?? '1mb')) throw new Error('mcpBodyLimit must use b, kb or mb units');
   // Bound tokens are the default: an unbound token reaches every MCP path, so
   // the safe behaviour must be the one you get without asking for it.
-  const requireResource = options.requireResourceBoundTokens ?? true;
-  const parseOptions = { warn: (message: string) => console.warn(message) };
+  const managedMode = options.managedConsole === true;
+  if (managedMode && (!options.webOperatorSetup || options.defaultResource !== undefined)) {
+    throw new Error('Managed console requires web operator setup and an explicit resource for every authorization');
+  }
+  const requireResource = managedMode || (options.requireResourceBoundTokens ?? true);
+  if (managedMode) ConsoleConnections.initialize(options.configPath);
+  const parseOptions = { expand: !managedMode, warn: (message: string) => console.warn(message) };
   const config = loadConfig(options.configPath, process.env, parseOptions);
   warnMutableDockerImages(config);
   warnSingleFileMount(options.configPath, 'mcp-hub');
@@ -169,7 +182,20 @@ export async function createHub(options: HubOptions) {
   // open subscription streams. /hub carries tools and nothing else, so the only
   // change worth relaying is a child's tool list moving; the supervisor
   // publishes those here.
+  const managedStreams = new ManagedStreams();
   const unlockRuntime = new UnlockRuntime();
+  const activity = managedMode ? new ConsoleActivity(options.dataPath) : undefined;
+  const connections = managedMode ? new ConsoleConnections(options.configPath, store, externalUrl, slug => {
+    store.revokeUnlockGrants({ server: slug });
+    for (const request of unlockRuntime.pending()) {
+      if (request.server === slug) unlockRuntime.decide(request.id, 'denied');
+    }
+    managedStreams.close(slug);
+  }) : undefined;
+  const onToolCall: ToolCallObserver | undefined = activity && ((server, tool, _client, failure) => {
+    if (failure) activity.record(server, failure, tool);
+    else activity.success(server);
+  });
   const unlockSweep = new UnlockSweep({ store, server: name => supervisor.get(name), intervalMs: UNLOCK_SWEEP_INTERVAL_MS });
   const unlockGate = new UnlockGate({
     store,
@@ -193,12 +219,20 @@ export async function createHub(options: HubOptions) {
     .reapOrphans()
     .catch(error => console.error(`mcp-hub: could not reap sandbox containers: ${(error as Error).message}`));
 
-  const watcher = new ConfigWatcher(options.configPath, config, process.env, CONFIG_POLL_INTERVAL_MS, parseOptions);
+  const watcher = new ConfigWatcher(options.configPath, config, process.env, CONFIG_POLL_INTERVAL_MS, parseOptions,
+    connections ? next => connections.validateConfig(next) : undefined);
+  let pendingConfig = Promise.resolve();
+  let stopping = false;
   watcher.on('change', (next, diff) => {
     warnMutableDockerImages(next);
     announceLocks(next);
     console.log(`mcp-hub: config changed (added: ${diff.added.join(',') || '-'} removed: ${diff.removed.join(',') || '-'} changed: ${diff.changed.join(',') || '-'}${diff.retuned ? ` unlock settings: ${diff.retuned.join(',')}` : ''})`);
-    void supervisor.applyDiff(next, diff);
+    if (managedMode) {
+      // A slow stop/start must finish before applying a later diff based on it.
+      pendingConfig = pendingConfig.then(() => stopping ? undefined : supervisor.applyDiff(next, diff)).catch(() => {
+        console.error('mcp-hub: could not activate managed server configuration');
+      });
+    } else void supervisor.applyDiff(next, diff);
   });
   watcher.on('error', error =>
     console.error(`mcp-hub: ignoring broken config update, the previous configuration and its unlock settings stay in force: ${(error as Error).message}`)
@@ -258,7 +292,11 @@ export async function createHub(options: HubOptions) {
   // lives behind OAuth at /health.
   app.get('/livez', (_req, res) => res.status(200).json({ status: 'ok' }));
   if (options.webOperatorSetup) {
-    if (setupAvailable) app.use(/^\/setup\/?$/, createOperatorSetupRoutes(operatorFile, origin, factors, store));
+    if (managedMode && setupAvailable) app.get(['/admin', '/admin/'], (_req, res, next) => {
+      if (!factors.enabled) res.redirect('/setup');
+      else next();
+    });
+    if (setupAvailable) app.use(/^\/setup\/?$/, createOperatorSetupRoutes(operatorFile, origin, factors, store, managedMode));
     app.all('/setup', (_req, res) => { res.sendStatus(404); });
     app.use((_req, res, next) => {
       if (!factors.enabled) { res.sendStatus(503); return; }
@@ -266,14 +304,37 @@ export async function createHub(options: HubOptions) {
     });
   }
 
+  const consoleAccess = connections && createConsoleAccess({
+    store, factors, origin, operatorFile, runtime: unlockRuntime,
+    policyFor: name => connections.isCurrent(name, supervisor.get(name)?.config) ? watcher.current.get(name)?.unlock : undefined,
+    poke: () => unlockSweep.poke(),
+    onEvent: (name, message) => activity?.record(name, 'Access', message),
+    onResourceRevoked: (name, client) => managedStreams.close(name, client)
+  });
+  if (connections && consoleAccess && activity) {
+    app.use('/admin/api', consoleAccess, connectionApi(connections, supervisor, activity), consoleApiError);
+    app.use('/admin', consolePages());
+  }
+
   // The resource server's own discovery document, independent of whichever
   // authorization server is mounted below.
-  app.use(createProtectedResourceRoutes({ externalUrl }));
+  const resolveResource = (resource: URL) => {
+    const resolved = canonicalResourceUrl(resource, origin, watcher.current, managedMode);
+    if (resolved && connections) {
+      const name = resolved.pathname.slice('/mcp/'.length);
+      if (!connections.isCurrent(name, supervisor.get(name)?.config)) return undefined;
+    }
+    return resolved;
+  };
+  app.use(createProtectedResourceRoutes({
+    externalUrl,
+    ...(managedMode ? { isPublishedPath: (suffix: string) => !!resolveResource(new URL(origin + suffix)) } : {})
+  }));
 
   const oidc = buildOidcProvider(store, {
     externalUrl,
     requireResource,
-    resolveResource: resource => canonicalResourceUrl(resource, origin, watcher.current),
+    resolveResource,
     defaultResource: options.defaultResource !== undefined ? resourceUrlForRoute(origin, options.defaultResource) : undefined,
     allowDynamicRegistration: mechanisms.includes('dcr'),
     cimd,
@@ -283,13 +344,18 @@ export async function createHub(options: HubOptions) {
   app.use(
     createOidcInteractionRoutes({
       provider: oidc,
+      managedConsole: managedMode,
+      onApproval: activity && (resource => {
+        const name = resource.slice((origin + '/mcp/').length);
+        if (connections?.get(name)) activity.record(name, 'Access', 'OAuth resource access approved');
+      }),
       store,
       externalUrl,
       factors,
       cimd,
       // Same canonicaliser as buildOidcProvider, so an approval is stored
       // under the key the provider looks up.
-      resolveResource: resource => canonicalResourceUrl(resource, origin, watcher.current)
+      resolveResource
     })
   );
   // Ahead of the mount, so the hub's stricter RFC 7592 handlers win the
@@ -299,9 +365,14 @@ export async function createHub(options: HubOptions) {
   // The upstream callback and the hub's own client metadata document. Mounted
   // after the auth routes so it inherits nothing from them but sits ahead of
   // the /:name catch-all.
-  app.use(createUpstreamRoutes({ store, registry: upstreamAuth, supervisor, watcher, externalUrl, sessionScope: factors.requiresCode ? 'totp' : '' }));
+  app.use(createUpstreamRoutes({ store, registry: upstreamAuth, supervisor, watcher, externalUrl, consoleConnections: connections, adminSession: consoleAccess?.isAuthenticated, sessionScope: factors.requiresCode ? 'totp' : '' }));
   // The pages that unlock a locked server, ahead of the /:name catch-all.
-  app.use(
+  if (managedMode) {
+    app.get('/unlock/r/:id', (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      res.redirect(303, `/admin/#request/${encodeURIComponent(String(req.params.id))}`);
+    });
+  } else app.use(
     '/unlock',
     createUnlockRoutes({
       gate: unlockGate,
@@ -333,19 +404,22 @@ export async function createHub(options: HubOptions) {
   pruneTimer.unref(); // never a reason to keep the process alive
   unlockSweep.start();
   const stopMaintenance = () => {
+    stopping = true;
+    activity?.flush();
     clearInterval(pruneTimer);
     unlockSweep.stop();
     // The aggregate's handler holds whatever listen streams are open on /hub;
     // nothing else closes it, because it is not owned by a ManagedServer.
-    void hubRoute.close().catch(() => {});
+    return Promise.all([pendingConfig, hubRoute.close().catch(() => {})]);
   };
 
   // Bearer auth for the MCP endpoints, advertising the path-scoped RFC 9728
   // metadata document in WWW-Authenticate so clients discover the AS.
   const verifier = new OidcTokenVerifier(store, {
     externalUrl,
+    oauthOnly: managedMode,
     requireResource,
-    resolveResource: resource => canonicalResourceUrl(resource, origin, watcher.current)
+    resolveResource
   });
 
   // From @modelcontextprotocol/express, not the frozen server-legacy copy the
@@ -384,25 +458,34 @@ export async function createHub(options: HubOptions) {
   // server's name, state and tool count — so it takes the same resource. A
   // token for one server must not be able to enumerate the others.
   const hubResource = resourceUrlForRoute(origin, 'hub');
-  app.get('/health', bearer, gate.requestMiddleware, requireResourceFor(() => hubResource), healthHandler(supervisor));
+  if (!managedMode) app.get('/health', bearer, gate.requestMiddleware, requireResourceFor(() => hubResource), healthHandler(supervisor));
 
-  const requireRouteResource = requireResourceFor(req => resourceUrlForRoute(origin, String(req.params.name)));
+  const requireRouteResource = requireResourceFor(req => resourceUrlForRoute(origin, String(req.params.name), managedMode));
   const parseMcpJson = express.json({ limit: options.mcpBodyLimit ?? '1mb' });
 
   const dispatch = (name: string) => async (req: Request, res: Response, next: NextFunction) => {
-    if (name === 'hub') {
+    if (!managedMode && name === 'hub') {
       await handleMcpRequest(hubRoute, req, res);
       return;
     }
     const managed = supervisor.get(name);
-    if (!managed) {
+    if (!managed || (connections && !connections.isCurrent(name, managed.config))) {
       next(); // fall through to 404
       return;
     }
-    await serverRequestHandler(managed, store.cookieSecret, unlockGate)(req, res);
+    // Body parsing may have waited while the operator revoked an already
+    // authenticated client. Recheck its actual token before opening the route.
+    if (managedMode && (!req.auth || !store.oidcFind('AccessToken', req.auth.token))) {
+      res.status(401).set('WWW-Authenticate', 'Bearer error="invalid_token"').end();
+      return;
+    }
+    if (managedMode && req.auth && (req.method === 'GET' || isListenRequest(req.body))) {
+      managedStreams.track(name, req.auth.clientId, res, req.auth.expiresAt);
+    }
+    await serverRequestHandler(managed, store.cookieSecret, unlockGate, onToolCall)(req, res);
   };
 
-  for (const route of ['/:name', '/:name/mcp']) {
+  for (const route of managedMode ? ['/mcp/:name'] : ['/:name', '/:name/mcp']) {
     // parseMcpJson ahead of the gate, which is a change of order: the gate has
     // to tell a `subscriptions/listen` POST from an ordinary one, and that only
     // shows in the parsed body. Authorization still runs first, so the parse is
@@ -563,6 +646,7 @@ if (isMain && process.argv.includes('--stdio')) {
     configPath: process.env.CONFIG_PATH ?? '/config/mcp.json',
     dataPath: process.env.DATA_PATH ?? '/data',
     webOperatorSetup: process.env.OPERATOR_SETUP === 'web',
+    managedConsole: process.env.MANAGED_CONSOLE === 'true',
     passwordHash: process.env.PASSWORD_HASH,
     password: process.env.PASSWORD,
     twoFactor: twoFactorEnv(),
@@ -606,8 +690,8 @@ if (isMain && process.argv.includes('--stdio')) {
   const shutdown = async (signal: string, code = 0) => {
     console.log(`mcp-hub: received ${signal}, shutting down`);
     watcher.stop();
-    stopMaintenance();
     httpServer.close();
+    await stopMaintenance();
     await supervisor.stop();
     process.exit(code);
   };
