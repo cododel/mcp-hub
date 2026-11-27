@@ -11,7 +11,7 @@ services:
     mem_limit: 1g
     pids_limit: 300
     environment:
-      EXTERNAL_URL: https://${GATEWAY_HOST:?Set public hostname}
+      EXTERNAL_URL: https://${GATEWAY_HOST:-mcp-hub.cododel.dev}
       OPERATOR_SETUP: web
       RESOURCE_BOUND_TOKENS: "true"
       CLIENT_REGISTRATION: cimd
@@ -27,7 +27,8 @@ services:
 
 configs:
   mcp-config:
-    environment: MCP_CONFIG_JSON
+    content: >-
+      ${MCP_CONFIG_JSON:-{"mcpServers":{}}}
 
 networks:
   upstreams:
