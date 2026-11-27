@@ -10,7 +10,29 @@
 # (.github/scripts/check-base-image-pin.sh): `node:lts-bookworm-slim` and
 # `node:26-bookworm-slim` must resolve to the same digest, and the digest
 # pinned below must be a Node 26 image. The day 26 leaves LTS, that fails.
-FROM node:26-bookworm-slim@sha256:bc0a2afd3b74ce12222fc8bab99271e66257f021078f5f4a5d687a77d280c1d9 AS build
+FROM node:26-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS node-with-zstd
+# Replace the vendored decoder in the gateway runtime while staying on Node LTS.
+# Drop this stage when the official LTS image ships a fixed decoder.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates clang-19 lld-19 make python3 g++ \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /usr/src
+ADD --checksum=sha256:2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8 \
+    https://github.com/meta/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz zstd.tar.gz
+RUN mkdir zstd && tar -xzf zstd.tar.gz --strip-components=1 -C zstd \
+    && make -C zstd/lib -j"$(nproc)" libzstd \
+    && make -C zstd/lib install-shared install-includes PREFIX=/usr/local \
+    && ldconfig
+ADD --checksum=sha256:60c6cdf11c3e9d5932fccd0eafae77f1152661584e129047684cb8646f228d3e \
+    https://nodejs.org/dist/v26.13.1/node-v26.13.1.tar.gz node.tar.gz
+RUN mkdir node && tar -xzf node.tar.gz --strip-components=1 -C node \
+    && cd node \
+    && CC=clang-19 CXX=clang++-19 LDFLAGS=-fuse-ld=lld ./configure \
+        --with-intl=full-icu --shared-zstd --shared-zstd-includes=/usr/local/include --shared-zstd-libpath=/usr/local/lib \
+    && make -j"$(nproc)" \
+    && out/Release/node -e 'if (process.versions.zstd !== "1.6.0") process.exit(1)'
+
+FROM node:26-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
@@ -20,7 +42,14 @@ RUN npm run build && npm prune --omit=dev --ignore-scripts
 
 # Runtime: node + npx for JS servers, uv/uvx + python3 for Python servers,
 # git for servers installed straight from a repository.
-FROM node:26-bookworm-slim@sha256:bc0a2afd3b74ce12222fc8bab99271e66257f021078f5f4a5d687a77d280c1d9
+FROM node:26-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
+COPY --from=node-with-zstd /usr/src/node/out/Release/node /usr/local/bin/node
+COPY --from=node-with-zstd /usr/local/lib/libzstd.so.1* /usr/local/lib/
+COPY --from=node-with-zstd /usr/src/zstd/LICENSE /usr/local/share/licenses/zstd/LICENSE
+RUN printf '%s\n' /usr/local/lib > /etc/ld.so.conf.d/00-gateway-zstd.conf \
+    && ldconfig \
+    && ldd /usr/local/bin/node | grep -F 'libzstd.so.1 => /usr/local/lib/libzstd.so.1' \
+    && node -e 'if (process.versions.node !== process.env.NODE_VERSION || !process.release.lts || process.versions.zstd !== "1.6.0") process.exit(1)'
 COPY --from=ghcr.io/astral-sh/uv:0.12.3@sha256:2d890623d310b57771ce840f0da5eed5fc6d657da05ffaa45d82797b53fa3abc /uv /uvx /usr/local/bin/
 # The base image bundles npm 11, whose vendored deps (tar, brace-expansion,
 # sigstore, ...) carry known HIGH/CRITICAL CVEs; replace it wholesale. Even
