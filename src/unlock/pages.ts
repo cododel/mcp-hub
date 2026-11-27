@@ -107,7 +107,7 @@ export function renderGrantList(grants: readonly (UnlockGrant & { id: string })[
     .map(grant => {
       const who = names(grant.clientId) ?? grant.clientId;
       const scope = grant.grantId === undefined ? 'every authorization' : 'one authorization';
-      const what = grant.kind === 'once' ? `one call of ${grant.tool ?? '?'}` : `until ${untilLabel(grant.expiresAt)}`;
+      const what = grant.kind === 'window' ? `until ${untilLabel(grant.expiresAt)}` : `one call of ${grant.tool ?? '?'}`;
       return `  <div class="row"><span>${esc(grant.server)} · ${esc(who)} (${scope}) · ${esc(what)}</span>
   <form method="post" action="/unlock/lock"><input type="hidden" name="ticket" value="${esc(ticket)}"><input type="hidden" name="grant" value="${esc(grant.id)}"><button type="submit">Lock now</button></form></div>`;
     })

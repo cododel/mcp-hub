@@ -6,8 +6,10 @@ import { withInputRequired } from '@modelcontextprotocol/client';
 import type { ManagedServer } from './supervisor.js';
 import { relay, type ClientResultSchema } from './relay.js';
 import { loggableToolName } from './tool-filter.js';
+import type { OnceApproval } from './unlock/gate.js';
 import { locksTool } from './unlock/policy.js';
 import {
+  MAX_ROUNDS,
   REFUSAL_REASON,
   STATE_TTL_MS,
   UNLOCK_INPUT_KEY,
@@ -86,6 +88,21 @@ export interface ForwardToolCall {
   via: ForwardRoute;
   /** Set once the unlock gate admitted this call. */
   admitted?: boolean;
+  once?: OnceApproval;
+}
+
+export async function forwardToolCall(call: ForwardToolCall): Promise<CallToolResult | InputRequiredResult> {
+  let waiting = false;
+  try {
+    const result = await forward(call);
+    if (call.once && isInputRequiredResult(result) && result.requestState) {
+      waiting = call.once.continueWith(result.requestState);
+      if (!waiting) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'This call cannot be resumed. Start it again.');
+    }
+    return result;
+  } finally {
+    if (!waiting) call.once?.finish();
+  }
 }
 
 /**
@@ -108,14 +125,15 @@ export interface ForwardToolCall {
  * "the caller of this one call can answer you", for a call whose answer has
  * somewhere to go.
  */
-export async function forwardToolCall({
+async function forward({
   managed,
   tool,
   params,
   ctx,
   secret,
   via,
-  admitted
+  admitted,
+  once
 }: ForwardToolCall): Promise<CallToolResult | InputRequiredResult> {
   if (!admitted && locksTool(managed.config.unlock, tool)) throw new Error(`Server "${managed.name}" is locked`);
   // Before condition 3 is even readable: the era is negotiated by the child's
@@ -143,16 +161,26 @@ export async function forwardToolCall({
     declaredElicitation,
     childEra: client.getProtocolEra()
   });
+  const presented = ctx.mcpReq.requestState<string>();
+  const outgoing = { ...params };
+  if (admitted) {
+    // Only the validated continuation below may carry state or child answers.
+    delete outgoing.requestState;
+    delete outgoing.inputResponses;
+  }
 
   // The second half says what `decidePassthrough` has already refused, and is
   // here so the compiler can see it too: the capability is mirrored to the
   // child below, and a rule that lives behind a function call narrows nothing.
   if (!decision.forward || declaredElicitation === undefined) {
+    if (admitted && presented !== undefined) {
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'This call cannot be resumed. Start it again.');
+    }
     // Said once per client, server and reason. Without it the only trace of a
     // connector that can never be asked is the fallback text inside a tool
     // result — visible to whoever made that one call, and to nobody else.
     if (decision.refusal) noteRefusal(managed.name, ctx.http?.authInfo?.clientId ?? '', decision.refusal);
-    return (await send(params, CallToolResultSchema)) as CallToolResult;
+    return (await send(outgoing, CallToolResultSchema)) as CallToolResult;
   }
 
   const binding = { server: managed.name, tool, clientId: ctx.http?.authInfo?.clientId ?? '', via };
@@ -163,10 +191,9 @@ export async function forwardToolCall({
   // apart would say more than the caller is owed.
   let round = 0;
   let upstreamState: string | undefined;
-  const presented = ctx.mcpReq.requestState<string>();
   if (typeof presented === 'string' && presented.length > 0) {
     const opened = openRequestState(presented, secret, binding);
-    if (!opened) {
+    if (!opened || opened.onceGrantId !== once?.id) {
       throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'This call cannot be resumed. Start it again.');
     }
     round = opened.round + 1;
@@ -174,14 +201,14 @@ export async function forwardToolCall({
   }
 
   const body: Record<string, unknown> = {
-    ...params,
+    ...outgoing,
     _meta: {
       ...(params._meta as Record<string, unknown> | undefined),
       // Spread last on the client side, so this wins over the envelope the
       // hub's own connection would otherwise attach.
       [CLIENT_CAPABILITIES_META_KEY]: { elicitation: declaredElicitation }
     },
-    ...childResponses(ctx.mcpReq.inputResponses),
+    ...(!admitted || presented !== undefined ? childResponses(ctx.mcpReq.inputResponses) : undefined),
     ...(upstreamState !== undefined ? { requestState: upstreamState } : {})
   };
 
@@ -194,6 +221,9 @@ export async function forwardToolCall({
     | InputRequiredResult;
 
   if (!isInputRequiredResult(result)) return result;
+  if (once && round >= MAX_ROUNDS) {
+    throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'This call cannot be resumed. Start it again.');
+  }
 
   const { requests, dropped } = sanitiseInputRequests(result.inputRequests, managed.name);
   if (dropped.length > 0) {
@@ -215,6 +245,7 @@ export async function forwardToolCall({
     requestState: sealRequestState(
       {
         ...binding,
+        ...(once ? { onceGrantId: once.id } : {}),
         round,
         expiresAt: Date.now() + STATE_TTL_MS,
         ...(result.requestState !== undefined ? { upstream: result.requestState } : {})

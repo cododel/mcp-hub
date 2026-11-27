@@ -10,6 +10,8 @@ import { CallToolResultSchema } from '@modelcontextprotocol/core';
 
 import { authorizeInBrowser, registerPublicClient } from './auth-flow.js';
 import { createHub } from '../src/index.js';
+import { argsHash, canonicalArgs } from '../src/unlock/args.js';
+import { callerFromAuth } from '../src/unlock/gate.js';
 
 /**
  * A child's question reaching the person at the far end, through the hub.
@@ -75,6 +77,7 @@ beforeAll(async () => {
     JSON.stringify({
       mcpServers: {
         elicit: { command: process.execPath, args: [FIXTURE] },
+        locked: { command: process.execPath, args: [FIXTURE], unlock: { tools: ['confirm_twice'], maxMinutes: 0 } },
         // A second server that may also ask, so the state binding is actually
         // reached — against the switched-off one the hub never looks at it.
         elsewhere: { command: process.execPath, args: [FIXTURE] },
@@ -116,6 +119,40 @@ afterAll(async () => {
   hub?.watcher.stop();
   await hub?.supervisor.stop();
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+describe('one approved call can finish asking upstream questions', () => {
+  it.each(['/locked/mcp', '/hub'])('finishes both rounds through %s', async pathname => {
+    const client = await connectAsking(pathname);
+    try {
+      const now = Date.now();
+      const caller = callerFromAuth(await hub.verifier.verifyAccessToken(token));
+      const id = hub.store.addUnlockGrant({
+        ...caller,
+        server: 'locked',
+        kind: 'once',
+        tool: 'confirm_twice',
+        argsHash: argsHash(canonicalArgs({})),
+        grantedAt: now,
+        expiresAt: now + 60_000,
+        by: 'page'
+      });
+      const viaHub = pathname === '/hub';
+      const name = viaHub ? 'call_tool' : 'confirm_twice';
+      const args = viaHub ? through('locked', 'confirm_twice') : {};
+      const answer = { confirm: { action: 'accept', content: { confirm: true } } };
+      const first = asInputRequired(await call(client, name, args));
+      expect(first.inputRequests?.confirm?.params.message).toContain('First question?');
+      expect(hub.store.unlockGrants().find(grant => grant.id === id)?.kind).toBe('continuation');
+      const second = asInputRequired(await call(client, name, { ...args, inputResponses: answer, requestState: first.requestState }));
+      expect(second.inputRequests?.confirm?.params.message).toContain('Second question?');
+      const done = await call(client, name, { ...args, inputResponses: answer, requestState: second.requestState });
+      expect(JSON.stringify(done)).toContain('asked twice');
+      expect(hub.store.unlockGrants().some(grant => grant.id === id)).toBe(false);
+    } finally {
+      await client.close();
+    }
+  }, 30_000);
 });
 
 describe('a question reaching the far end', () => {

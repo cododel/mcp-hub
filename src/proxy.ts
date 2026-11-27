@@ -8,7 +8,7 @@ import { asksForProgress, relay, type ClientResultSchema } from './relay.js';
 import { filterTools, loggableToolName, toolAllowed } from './tool-filter.js';
 import { forwardToolCall } from './forward.js';
 import { callerFromAuth, callerOf } from './unlock/gate.js';
-import type { UnlockGate } from './unlock/gate.js';
+import type { OnceApproval, UnlockGate } from './unlock/gate.js';
 import { locksTool, locksWholeServer } from './unlock/policy.js';
 import type { RouteChannel } from './subscriptions.js';
 import {
@@ -165,15 +165,17 @@ function buildProxyServer(managed: ManagedServer, secret: string, era: Era, gate
         throw new ProtocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${req.params.name}`);
       }
       let admitted = false;
+      let once: OnceApproval | undefined;
       if (locksTool(managed.config.unlock, req.params.name)) {
         if (!gate) return { isError: true, content: [{ type: 'text' as const, text: `Server "${managed.name}" is locked.` }] };
         const verdict = gate.checkToolCall({ managed, ctx, via: 'server', door: `/${managed.name}/mcp`, tool: req.params.name, args: req.params.arguments });
         if (!verdict.admit) return verdict.answer;
         admitted = true;
+        once = verdict.once;
       }
       // The caller's params go on unchanged: a gateway that rewrote them would
       // be inventing a contract the child never agreed to.
-      const result = await forwardToolCall({ managed, tool: req.params.name, params: req.params, ctx, secret, via: 'server', admitted });
+      const result = await forwardToolCall({ managed, tool: req.params.name, params: req.params, ctx, secret, via: 'server', admitted, once });
       // A question for the person is not a tool result and has no schema to be
       // projected against.
       if (isInputRequiredResult(result)) return result;

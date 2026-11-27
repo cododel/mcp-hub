@@ -70,6 +70,8 @@ export interface ElicitationState {
    * seal exact instead of nearly exact.
    */
   via: ForwardRoute;
+  /** A locked call may continue only through this one-call approval. */
+  onceGrantId?: string;
   /** Rounds already spent, so the cap survives statelessness. */
   round: number;
   /** Absolute expiry in epoch milliseconds. */
@@ -166,6 +168,7 @@ export function sealRequestState(state: ElicitationState, secret: string): strin
 export function openRequestState(token: string, secret: string, expected: StateBinding, now = Date.now()): ElicitationState | undefined {
   const state = readSignedPayload<ElicitationState>(token, secret);
   if (!state || typeof state !== 'object') return undefined;
+  if (state.onceGrantId !== undefined && typeof state.onceGrantId !== 'string') return undefined;
   if (typeof state.round !== 'number' || typeof state.expiresAt !== 'number') return undefined;
   if (state.expiresAt <= now) return undefined;
   if (state.round >= MAX_ROUNDS) return undefined;

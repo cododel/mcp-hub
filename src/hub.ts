@@ -9,7 +9,7 @@ import { booleanEnv } from './mcp-limits.js';
 import { REFUSAL_REASON, decidePassthrough } from './elicitation.js';
 import { REVISION, unknownToLockedServer, type Era } from './proxy.js';
 import { callerOf } from './unlock/gate.js';
-import type { UnlockGate } from './unlock/gate.js';
+import type { OnceApproval, UnlockGate } from './unlock/gate.js';
 import { locksTool, locksWholeServer } from './unlock/policy.js';
 import { MAX_CHILD_DESCRIPTION_CHARS, MAX_CHILD_ERROR_CHARS, MAX_CHILD_TITLE_CHARS, childText } from './child-text.js';
 
@@ -426,11 +426,13 @@ export function buildHubServer(supervisor: Supervisor, secret: string, era: Era,
       if (filtered) return filtered;
       if (unknownToLockedServer(managed, tool)) return toolError(`Unknown tool "${tool}" on server "${server}". Use list_tools to see available tools.`);
       let admitted = false;
+      let once: OnceApproval | undefined;
       if (locksTool(managed.config.unlock, tool)) {
         if (!gate) return toolError(`Server "${server}" is locked, and a hub running over stdio cannot unlock it.`);
         const verdict = gate.checkToolCall({ managed, ctx, via: 'hub', door: '/hub', tool, args });
         if (!verdict.admit) return verdict.answer;
         admitted = true;
+        once = verdict.once;
       }
       // The wake stays here rather than being left to the forward, which would
       // do it too: this endpoint answers with tool results, and "failed to
@@ -440,10 +442,14 @@ export function buildHubServer(supervisor: Supervisor, secret: string, era: Era,
         try {
           await managed.wake();
         } catch (error) {
+          once?.finish();
           return toolError(`Server "${server}" failed to start: ${reason(error)}`);
         }
       }
-      if (managed.state !== 'up' || !managed.client) return toolError(`Server "${server}" is ${managed.state}, try again later.`);
+      if (managed.state !== 'up' || !managed.client) {
+        once?.finish();
+        return toolError(`Server "${server}" is ${managed.state}, try again later.`);
+      }
       try {
         // Same forwarding rules as the per-server path, from the same code: a
         // child that asks something reaches the person through this door too.
@@ -457,7 +463,8 @@ export function buildHubServer(supervisor: Supervisor, secret: string, era: Era,
           ctx,
           secret,
           via: 'hub',
-          admitted
+          admitted,
+          once
         });
       } catch (error) {
         // Aggregate semantics: every failure here is a tool result, never a

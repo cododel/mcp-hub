@@ -91,6 +91,28 @@ describe('unlock grants in the store', () => {
     expect(store.unlockGrants(NOW)).toEqual([]);
   });
 
+  it('claims each round only for the approved arguments and authorization', () => {
+    const approved = grant({ kind: 'once', tool: 'run', argsHash: 'original' });
+    const id = store.addUnlockGrant(approved);
+    const call = { server: 'ssh', clientId: 'claude', grantId: 'g1', tool: 'run', argsHash: 'original' };
+    expect(store.takeOnceGrant(call, NOW)).toBe(id);
+    expect(store.setOnceContinuation(id, 'first', NOW)).toBe(true);
+    expect(store.setOnceContinuation(id, 'alternate', NOW)).toBe(false);
+
+    const resume = { ...call, continuation: { id, hash: 'first' } };
+    expect(store.takeOnceGrant({ ...resume, argsHash: 'other' }, NOW)).toBeUndefined();
+    expect(store.takeOnceGrant({ ...resume, grantId: 'g2' }, NOW)).toBeUndefined();
+    expect(new AuthStore(dir).takeOnceGrant(resume, NOW)).toBe(id);
+    expect(store.takeOnceGrant(resume, NOW)).toBeUndefined();
+    expect(store.takeOnceGrant(call, NOW)).toBeUndefined();
+
+    expect(store.setOnceContinuation(id, 'second', NOW)).toBe(true);
+    expect(store.takeOnceGrant(resume, NOW)).toBeUndefined();
+    expect(store.takeOnceGrant({ ...resume, continuation: { id, hash: 'second' } }, approved.expiresAt)).toBeUndefined();
+    expect(store.revokeUnlockGrants({ id })).toBe(1);
+    expect(store.setOnceContinuation(id, 'third', NOW)).toBe(false);
+  });
+
   it('revokes by server, client, authorization or id, and a client-wide grant goes with any of its authorizations', () => {
     const own = store.addUnlockGrant(grant());
     store.addUnlockGrant(grant({ grantId: undefined }));

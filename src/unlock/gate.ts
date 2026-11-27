@@ -27,7 +27,13 @@ export function callerOf(ctx: ServerContext): Caller {
   return callerFromAuth(ctx.http?.authInfo);
 }
 
-export type GateVerdict = { admit: true } | { admit: false; answer: CallToolResult | InputRequiredResult };
+export interface OnceApproval {
+  id: string;
+  continueWith(state: string): boolean;
+  finish(): void;
+}
+
+export type GateVerdict = { admit: true; once?: OnceApproval } | { admit: false; answer: CallToolResult | InputRequiredResult };
 
 export interface UnlockGateOptions {
   store: AuthStore;
@@ -138,25 +144,56 @@ export class UnlockGate {
     }
   }
 
+  private onceApproval(id: string): GateVerdict {
+    return {
+      admit: true,
+      once: {
+        id,
+        continueWith: state => this.options.store.setOnceContinuation(id, argsHash(state)),
+        finish: () => {
+          try {
+            this.options.store.revokeUnlockGrants({ id });
+            this.options.poke?.();
+          } catch (error) {
+            // The claimed round stays spent even if deleting its record fails.
+            console.error(`mcp-hub: could not close a single-call unlock: ${(error as Error).message}`);
+          }
+        }
+      }
+    };
+  }
+
   private decide({ managed, ctx, via, door, tool, args }: { managed: ManagedServer; ctx: ServerContext; via: ForwardRoute; door: string; tool: string; args: unknown }): GateVerdict {
     const policy = managed.config.unlock;
     if (!locksTool(policy, tool)) return { admit: true };
     const server = managed.name;
     const caller = callerOf(ctx);
     if (!caller.clientId) return { admit: false, answer: locked(`Server "${server}" is locked, and this connection cannot unlock it.`) };
-    if (this.windowFor(server, caller)) return { admit: true };
-
     const presented = ctx.mcpReq.requestState<string>();
-    if (typeof presented === 'string' && presented.length > 0 && openRequestState(presented, this.options.secret, { server, tool, clientId: caller.clientId, via })) {
-      return { admit: true };
+    if (presented !== undefined) {
+      const state = typeof presented === 'string' && openRequestState(presented, this.options.secret, { server, tool, clientId: caller.clientId, via });
+      if (state) {
+        if (state.onceGrantId !== undefined) {
+          const id = this.options.store.takeOnceGrant({
+            server,
+            ...caller,
+            tool,
+            argsHash: argsHash(canonicalArgs(args)),
+            continuation: { id: state.onceGrantId, hash: argsHash(presented) }
+          });
+          if (id !== undefined) return this.onceApproval(id);
+        } else if (this.windowFor(server, caller)) return { admit: true };
+      }
+      return { admit: false, answer: locked('This call cannot be resumed. Start it again.') };
     }
+    if (this.windowFor(server, caller)) return { admit: true };
 
     const canonical = canonicalArgs(args);
     const hash = argsHash(canonical);
-    if (this.options.store.takeOnceGrant({ server, ...caller, tool, argsHash: hash })) {
+    const id = this.options.store.takeOnceGrant({ server, ...caller, tool, argsHash: hash });
+    if (id !== undefined) {
       console.log(`mcp-hub: [${server}] single-call unlock spent for client ${JSON.stringify(caller.clientId)}`);
-      this.options.poke?.();
-      return { admit: true };
+      return this.onceApproval(id);
     }
 
     const response = (ctx.mcpReq.inputResponses as Record<string, { action?: string } | undefined> | undefined)?.[UNLOCK_INPUT_KEY];

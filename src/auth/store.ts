@@ -188,9 +188,11 @@ export interface UnlockGrant {
   clientId: string;
   /** The authorization it was asked from; absent means all of them. */
   grantId?: string;
-  kind: 'window' | 'once';
+  kind: 'window' | 'once' | 'continuation';
   tool?: string;
   argsHash?: string;
+  /** Present only while an approved call is waiting for its next round. */
+  continuationHash?: string;
   grantedAt: number;
   expiresAt: number;
   by: 'page' | 'cli';
@@ -516,7 +518,7 @@ export class AuthStore {
       typeof grant === 'object' &&
       typeof grant.server === 'string' &&
       typeof grant.clientId === 'string' &&
-      (grant.kind === 'window' || grant.kind === 'once') &&
+      (grant.kind === 'window' || grant.kind === 'once' || grant.kind === 'continuation') &&
       Number.isFinite(grant.grantedAt) &&
       Number.isFinite(grant.expiresAt)
     );
@@ -693,16 +695,42 @@ export class AuthStore {
     return id;
   }
 
-  /** Spends a matching once-grant, exactly once across concurrent calls. */
-  takeOnceGrant(match: UnlockGrantMatch & { tool: string; argsHash: string }, now = Date.now()): string | undefined {
+  /** Claims the first or next round of one approved call under the store lock. */
+  takeOnceGrant(
+    match: UnlockGrantMatch & { tool: string; argsHash: string; continuation?: { id: string; hash: string } },
+    now?: number
+  ): string | undefined {
     return this.mutate(() => {
+      const checkedAt = now ?? Date.now();
       for (const [id, grant] of Object.entries(this.state.unlockGrants)) {
-        if (grant.kind !== 'once' || grant.expiresAt <= now || this.revokedSince(grant)) continue;
+        if (grant.expiresAt <= checkedAt || this.revokedSince(grant)) continue;
         if (!AuthStore.grantMatches(grant, match) || grant.tool !== match.tool || grant.argsHash !== match.argsHash) continue;
-        delete this.state.unlockGrants[id];
+        if (match.continuation) {
+          if (
+            grant.kind !== 'continuation' ||
+            id !== match.continuation.id ||
+            grant.continuationHash !== match.continuation.hash ||
+            grant.grantId !== match.grantId
+          ) continue;
+        } else if (grant.kind !== 'once') continue;
+        grant.kind = 'continuation';
+        if (match.grantId !== undefined) grant.grantId = match.grantId;
+        delete grant.continuationHash;
         return id;
       }
       return undefined;
+    });
+  }
+
+  /** Publishes another round only if the original approval is still live. */
+  setOnceContinuation(id: string, hash: string, now?: number): boolean {
+    return this.mutate(() => {
+      const grant = this.state.unlockGrants[id];
+      if (grant?.kind !== 'continuation' || grant.continuationHash !== undefined || grant.expiresAt <= (now ?? Date.now()) || this.revokedSince(grant)) {
+        return false;
+      }
+      grant.continuationHash = hash;
+      return true;
     });
   }
 
