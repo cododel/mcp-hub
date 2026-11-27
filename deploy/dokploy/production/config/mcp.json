@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "umami": {
+      "type": "http",
+      "url": "${UMAMI_MCP_URL}",
+      "headers": {
+        "Authorization": "Bearer ${UMAMI_MCP_TOKEN}"
+      },
+      "hub": false,
+      "allowTools": [
+        "list_websites",
+        "get_website_stats"
+      ],
+      "passthrough": "off",
+      "subscriptions": "off"
+    }
+  }
+}
