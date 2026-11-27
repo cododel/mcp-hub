@@ -8,10 +8,7 @@ if (!token) throw new Error('Set TEST_WRITE_TOKEN');
 
 const app = express();
 let writes = 0;
-app.post('/mcp', (req, res, next) => {
-  if (req.headers.authorization !== `Bearer ${token}`) return res.sendStatus(401);
-  next();
-}, express.json({ limit: '16kb' }), async (req, res) => {
+async function handleWrite(req, res) {
   const server = new McpServer({ name: 'test-write', version: '1.0.0' });
   server.registerTool('record_write', {
     description: 'Record one synthetic test event in this process.',
@@ -25,5 +22,10 @@ app.post('/mcp', (req, res, next) => {
   res.once('close', () => { void server.close(); });
   await server.connect(transport);
   await transport.handleRequest(req, res, req.body);
-});
+}
+app.post('/mcp', (req, res, next) => {
+  if (req.headers.authorization !== `Bearer ${token}`) return res.sendStatus(401);
+  next();
+}, express.json({ limit: '16kb' }), (req, res, next) => { handleWrite(req, res).catch(next); });
+
 app.listen(8080);

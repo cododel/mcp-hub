@@ -5,15 +5,20 @@ Dokploy builds this checkout with its pinned Dockerfile. The image built by Dokp
 ## Deploy the production gateway
 
 1. Select `deploy/dokploy/production/compose.yaml` in a separate Dokploy **Docker Compose** project. Use the [production environment template](production/.env.example) in **Environment**. Supply the registry repository and `sha256:…` digest of an image accepted for the host architecture. For a private registry, configure access in Dokploy. See [the image review](image-review.md).
-2. Set `TRUSTED_PROXIES` to the address or CIDR of the Dokploy Traefik proxy. Set `MCP_UPSTREAM_NETWORK` to the private Docker network shared with the MCP services. Use an operator bcrypt password hash and the secret from [TOTP setup](../../docs/guide/two-factor.md). Keep the same Dokploy project and `production-state` volume across updates.
+2. Create the shared Docker network once with `docker network create --internal mcp-private` and attach only the gateway and the intended MCP services. Declare the network as external in those Compose projects. Dokploy supplies the ingress network. The gateway ignores forwarded client IPs and uses a shared login rate limit, so changing the Traefik address needs no configuration change. Keep the same Dokploy project and `production-state` volume across updates.
 3. Set `MCP_CONFIG_JSON` in **Environment** to the single-quoted, one-line JSON configuration. The template starts with an empty `mcpServers` object. Add a named MCP with its private URL, `hub: false` and the allowed tools. For a Bearer credential, set the header value in JSON to `Bearer ${MCP_UPSTREAM_TOKEN}` and enter the token in the separate Environment variable. The [optional Umami example](production/config/umami.example.json) uses that variable and allows two read operations. Configure distinct credentials for additional MCP services by mapping a separate environment variable per service in Compose. Apply JSON changes with a redeploy so Compose renders the mounted config again.
-4. In **Domains**, point each of the paths below to service `gateway` on container port `80`. Use host `mcp-hub.cododel.dev`, enable HTTPS, choose the certificate provider configured on the host and leave **Strip Path** disabled and **Internal Path** empty. Keep the list scoped to OAuth and the MCP routes you intend to publish. [Dokploy Domains](https://docs.dokploy.com/docs/core/docker-compose/domains)
+4. In **Domains**, point each of the paths below to service `gateway` on container port `80`. Use host `mcp-hub.cododel.dev`, enable HTTPS, choose the certificate provider configured on the host and leave **Strip Path** disabled and **Internal Path** empty. Keep the list scoped to setup, OAuth and the MCP routes you intend to publish. [Dokploy Domains](https://docs.dokploy.com/docs/core/docker-compose/domains)
 5. Check **Preview Compose** for the injected Traefik routing and network. If staging currently uses the same host, switch it to `mcp-stage.cododel.dev` or stop its router before cutover. Reauthorize staging connectors on production. Check public discovery and a permitted read, then verify `/hub`, `/health` and the staging writer are unavailable through the production proxy.
+
+On first start, read the one-time setup code in **Logs**, then open `https://mcp-hub.cododel.dev/setup`. Enter the code, set a password, scan the QR code in an authenticator app and confirm its current code. The setup code is valid for 15 minutes. Restart an unconfigured gateway to refresh it. Keep bootstrap logs private and confirm the logs are excluded from external shippers. After saving, `/setup` returns 404. Wait for the next authenticator code before signing in. Use a single gateway replica.
+
+Compose currently requires the registry repository and digest in Environment. The first release commit that pins an accepted private registry image will replace these two inputs with the literal image reference.
 
 Create one domain entry per path for the same host:
 
 | Purpose | Paths |
 | --- | --- |
+| First-time setup | `/setup` |
 | OAuth | `/authorize`, `/interaction`, `/token`, `/revoke`, `/jwks` |
 | Discovery | `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource` |
 | Published MCPs | `/<name>/mcp` for each configured MCP, for example `/umami/mcp` |
@@ -39,7 +44,7 @@ Use ChatGPT Web to add two OAuth connectors at `https://HOST/umami/mcp` and `htt
 
 ## Back up, restore and roll back
 
-Back up the whole gateway state volume, which contains OAuth authorizations and private keys. Use a quiescent volume snapshot or stop the single staging gateway for a consistent copy. From a private mounted snapshot, encrypt the archive directly with an operator-controlled age recipient:
+Back up the whole gateway state volume, which contains OAuth authorizations, private keys and the operator credential file. Restore this file from the same trusted backup if the gateway reports invalid credentials. Use a quiescent volume snapshot or stop the single staging gateway for a consistent copy. From a private mounted snapshot, encrypt the archive directly with an operator-controlled age recipient:
 
 ```sh
 set -o pipefail

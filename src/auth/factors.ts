@@ -62,13 +62,7 @@ export function operatorFactorsProblem(options: OperatorFactorsOptions): string 
 
 /** What the operator proves at a sign-in or an unlock. */
 export class OperatorFactors {
-  readonly mode: TwoFactorMode;
-  readonly enabled: boolean;
-  readonly problem?: string;
-  readonly disabledBy?: 'password' | 'second-factor';
-  readonly amr: readonly string[];
-  private readonly credential: OperatorCredential;
-  private readonly totpKey?: Buffer;
+  private resolved: ResolvedFactors;
   private codeFailures = 0;
   private pausedUntil = 0;
 
@@ -77,15 +71,18 @@ export class OperatorFactors {
     private readonly store: AuthStore,
     readonly limiter: LoginRateLimiter = new LoginRateLimiter()
   ) {
-    const resolved = resolveFactors(options);
-    this.mode = resolved.mode;
-    this.credential = resolved.credential;
-    this.totpKey = resolved.totpKey;
-    this.amr = resolved.mode === 'totp' ? ['pwd', 'otp', 'mfa'] : ['pwd'];
-    this.enabled = resolved.problem === undefined;
-    if (resolved.problem !== undefined) this.problem = resolved.problem;
-    if (resolved.disabledBy !== undefined) this.disabledBy = resolved.disabledBy;
+    this.resolved = resolveFactors(options);
   }
+
+  configure(options: OperatorFactorsOptions): void {
+    this.resolved = resolveFactors(options);
+  }
+
+  get mode(): TwoFactorMode { return this.resolved.mode; }
+  get enabled(): boolean { return this.resolved.problem === undefined; }
+  get problem(): string | undefined { return this.resolved.problem; }
+  get disabledBy(): ResolvedFactors['disabledBy'] { return this.resolved.disabledBy; }
+  get amr(): readonly string[] { return this.requiresCode ? ['pwd', 'otp', 'mfa'] : ['pwd']; }
 
   get requiresCode(): boolean {
     return this.mode === 'totp';
@@ -97,7 +94,7 @@ export class OperatorFactors {
       console.warn(`mcp-hub: login rate limit exceeded from ${logSafe(ip)}`);
       return { outcome: 'rate_limited' };
     }
-    const passwordOk = typeof input.password === 'string' && this.credential.check(input.password);
+    const passwordOk = typeof input.password === 'string' && this.resolved.credential.check(input.password);
     const paused = this.requiresCode && now < this.pausedUntil;
     if (!passwordOk) {
       this.limiter.recordFailure(ip);
@@ -109,7 +106,7 @@ export class OperatorFactors {
       return this.pauseVerdict(now);
     }
     if (this.requiresCode) {
-      const step = typeof input.code === 'string' && this.totpKey ? verifyTotp(this.totpKey, input.code, now) : undefined;
+      const step = typeof input.code === 'string' && this.resolved.totpKey ? verifyTotp(this.resolved.totpKey, input.code, now) : undefined;
       if (step === undefined) {
         this.codeFailures++;
         this.pausedUntil = now + pauseFor(this.codeFailures);

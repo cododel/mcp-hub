@@ -12,10 +12,7 @@ services:
     pids_limit: 300
     environment:
       EXTERNAL_URL: https://${GATEWAY_HOST:?Set public hostname}
-      TRUSTED_PROXIES: ${TRUSTED_PROXIES:?Set actual Traefik address or CIDR}
-      PASSWORD_HASH: ${PASSWORD_HASH:?Set bcrypt hash}
-      TWO_FACTOR: totp
-      TOTP_SECRET: ${TOTP_SECRET:?Set operator TOTP secret}
+      OPERATOR_SETUP: web
       RESOURCE_BOUND_TOKENS: "true"
       CLIENT_REGISTRATION: cimd
       CIMD_ALLOWED_ORIGINS: https://chatgpt.com
@@ -35,7 +32,7 @@ configs:
 networks:
   upstreams:
     external: true
-    name: ${MCP_UPSTREAM_NETWORK:?Set private MCP network}
+    name: mcp-private
 
 volumes:
   production-state:

@@ -16,8 +16,9 @@ import { mountOidcProvider } from './auth/oidc/mount.js';
 import { buildOidcProvider } from './auth/oidc/provider.js';
 import { OidcTokenVerifier } from './auth/oidc/verifier.js';
 import { authSecurityHeaders } from './auth/headers.js';
-import { OperatorFactors, operatorFactorsProblem, TWO_FACTOR_MODES } from './auth/factors.js';
-import type { TwoFactorMode } from './auth/factors.js';
+import { OperatorFactors, TWO_FACTOR_MODES } from './auth/factors.js';
+import type { OperatorFactorsOptions, TwoFactorMode } from './auth/factors.js';
+import { createOperatorSetupRoutes, loadOperatorCredentials } from './auth/operator-setup.js';
 import { createProtectedResourceRoutes } from './auth/protected-resource.js';
 import { createRegistrationManagementRoutes } from './auth/registration.js';
 import { createUpstreamRoutes } from './upstream/routes.js';
@@ -39,6 +40,7 @@ export interface HubOptions {
   externalUrl: string;
   configPath: string;
   dataPath: string;
+  webOperatorSetup?: boolean;
   passwordHash?: string;
   password?: string;
   /** `totp` asks for a one-time code at every sign-in and unlock. Defaults to off. */
@@ -81,12 +83,6 @@ export type ClientRegistrationMechanism = 'cimd' | 'dcr';
 export const CLIENT_REGISTRATION_MECHANISMS: ClientRegistrationMechanism[] = ['cimd', 'dcr'];
 
 export async function createHub(options: HubOptions) {
-  // Said before anything else is built, so it is the first line an operator
-  // reads. The hub still starts: with no usable password nobody can approve a
-  // client, so nothing is reachable, and a process that runs and says why is
-  // more useful to a health check or a directory crawler than one that exits.
-  const signInProblem = operatorFactorsProblem(options);
-  if (signInProblem) console.warn(`mcp-hub: ${signInProblem}`);
   // Canonical issuer identifier: URL.href form ('https://host/' for a root
   // URL), so JWT iss/aud, AS metadata issuer and PRM authorization_servers all
   // match byte-for-byte — claude.ai compares these strictly.
@@ -136,7 +132,22 @@ export async function createHub(options: HubOptions) {
   // Recorded so `mcp-hub-admin upstream login` can build a redirect URI: the
   // image sets CONFIG_PATH and DATA_PATH, but never EXTERNAL_URL.
   store.rememberExternalUrl(externalUrl);
-  const factors = new OperatorFactors(options, store);
+  const operatorFile = path.join(options.dataPath, 'operator.json');
+  let operatorOptions: OperatorFactorsOptions = options;
+  let setupAvailable = false;
+  if (options.webOperatorSetup) {
+    if (!origin.startsWith('https://')) throw new Error('Web operator setup requires an HTTPS EXTERNAL_URL');
+    operatorOptions = { twoFactor: 'totp' };
+    try {
+      const credentials = loadOperatorCredentials(operatorFile);
+      setupAvailable = credentials === undefined;
+      operatorOptions = { ...credentials, twoFactor: 'totp' };
+    } catch {
+      console.error('mcp-hub: could not read saved operator credentials. Restore /data/operator.json from a trusted backup.');
+    }
+  }
+  const factors = new OperatorFactors(operatorOptions, store);
+  if (!options.webOperatorSetup && factors.problem) console.warn(`mcp-hub: ${factors.problem}`);
   store.requireSecondFactor(factors.requiresCode);
   announceTwoFactorMode(factors, store.recordTwoFactorMode(factors.mode));
   // A metadata document has to be fetchable over https by a third party, so
@@ -246,6 +257,14 @@ export async function createHub(options: HubOptions) {
   // A liveness check intentionally carries no topology. Detailed child state
   // lives behind OAuth at /health.
   app.get('/livez', (_req, res) => res.status(200).json({ status: 'ok' }));
+  if (options.webOperatorSetup) {
+    if (setupAvailable) app.use(/^\/setup\/?$/, createOperatorSetupRoutes(operatorFile, origin, factors, store));
+    app.all('/setup', (_req, res) => { res.sendStatus(404); });
+    app.use((_req, res, next) => {
+      if (!factors.enabled) { res.sendStatus(503); return; }
+      next();
+    });
+  }
 
   // The resource server's own discovery document, independent of whichever
   // authorization server is mounted below.
@@ -543,6 +562,7 @@ if (isMain && process.argv.includes('--stdio')) {
     externalUrl: requireEnv('EXTERNAL_URL'),
     configPath: process.env.CONFIG_PATH ?? '/config/mcp.json',
     dataPath: process.env.DATA_PATH ?? '/data',
+    webOperatorSetup: process.env.OPERATOR_SETUP === 'web',
     passwordHash: process.env.PASSWORD_HASH,
     password: process.env.PASSWORD,
     twoFactor: twoFactorEnv(),
