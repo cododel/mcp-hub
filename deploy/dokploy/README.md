@@ -2,13 +2,23 @@
 
 Dokploy builds this checkout with its pinned Dockerfile. The image built by Dokploy is a new artifact and needs its own scan and acceptance before promotion. The first two connectors are Umami analytics and a synthetic writer. The writer prints one counter line per effect and keeps the count in memory until its process restarts.
 
-## Deploy the read-only production profile
+## Deploy the production gateway
 
-1. In a separate Dokploy Compose project, select `deploy/dokploy/production/compose.yaml` from this repository. Copy the [production environment template](production/.env.example) to Dokploy Environment and enter the production secrets there. Supply the registry repository and `sha256:…` digest of the image accepted for the server's architecture. Configure registry access in Dokploy if the image is private.
-2. Set the Traefik network, certificate resolver and trusted proxy addresses to the values used on the production host. Give the gateway access to the Umami HTTP frontend through its dedicated private network. Use a separate Umami key with viewer access only to the intended websites. See [the image review](image-review.md) for the prerequisite on the Node compression dependency.
-3. Before starting production, stop the staging router or move it to `mcp-stage.cododel.dev` if it currently serves `mcp-hub.cododel.dev`. Keep one Traefik router for the public hostname. Production keeps its own volume and OAuth signing key. Reauthorize connectors created against staging.
-4. Check that public discovery advertises `https://mcp-hub.cododel.dev` and use `https://mcp-hub.cododel.dev/umami/mcp` in ChatGPT Web. Verify an authorized statistics read and access denial for a website outside the key owner's scope. Check that the test writer, aggregate hub and administrative paths return 404 through the public proxy.
-5. Keep the same Dokploy project and `production-state` volume across updates. Use the backup and rollback procedure below for that volume.
+1. Select `deploy/dokploy/production/compose.yaml` in a separate Dokploy **Docker Compose** project. Use the [production environment template](production/.env.example) in **Environment**. Supply the registry repository and `sha256:…` digest of an image accepted for the host architecture. For a private registry, configure access in Dokploy. See [the image review](image-review.md).
+2. Set `TRUSTED_PROXIES` to the address or CIDR of the Dokploy Traefik proxy. Set `MCP_UPSTREAM_NETWORK` to the private Docker network shared with the MCP services. Use an operator bcrypt password hash and the secret from [TOTP setup](../../docs/guide/two-factor.md). Keep the same Dokploy project and `production-state` volume across updates.
+3. Set `MCP_CONFIG_JSON` in **Environment** to the single-quoted, one-line JSON configuration. The template starts with an empty `mcpServers` object. Add a named MCP with its private URL, `hub: false` and the allowed tools. For a Bearer credential, set the header value in JSON to `Bearer ${MCP_UPSTREAM_TOKEN}` and enter the token in the separate Environment variable. The [optional Umami example](production/config/umami.example.json) uses that variable and allows two read operations. Configure distinct credentials for additional MCP services by mapping a separate environment variable per service in Compose. Apply JSON changes with a redeploy so Compose renders the mounted config again.
+4. In **Domains**, point each of the paths below to service `gateway` on container port `80`. Use host `mcp-hub.cododel.dev`, enable HTTPS, choose the certificate provider configured on the host and leave **Strip Path** disabled and **Internal Path** empty. Keep the list scoped to OAuth and the MCP routes you intend to publish. [Dokploy Domains](https://docs.dokploy.com/docs/core/docker-compose/domains)
+5. Check **Preview Compose** for the injected Traefik routing and network. If staging currently uses the same host, switch it to `mcp-stage.cododel.dev` or stop its router before cutover. Reauthorize staging connectors on production. Check public discovery and a permitted read, then verify `/hub`, `/health` and the staging writer are unavailable through the production proxy.
+
+Create one domain entry per path for the same host:
+
+| Purpose | Paths |
+| --- | --- |
+| OAuth | `/authorize`, `/interaction`, `/token`, `/revoke`, `/jwks` |
+| Discovery | `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource` |
+| Published MCPs | `/<name>/mcp` for each configured MCP, for example `/umami/mcp` |
+
+The discovery prefix needs to include the resource-specific suffix. The authorization and interaction prefixes need to include their browser redirect paths. Verify that Preview Compose generates these prefix matches.
 
 ## Set up a staging instance
 

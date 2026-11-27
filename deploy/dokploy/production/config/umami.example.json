@@ -2,9 +2,9 @@
   "mcpServers": {
     "umami": {
       "type": "http",
-      "url": "${UMAMI_MCP_URL}",
+      "url": "http://umami:3000/mcp",
       "headers": {
-        "Authorization": "Bearer ${UMAMI_MCP_TOKEN}"
+        "Authorization": "Bearer ${MCP_UPSTREAM_TOKEN}"
       },
       "hub": false,
       "allowTools": [

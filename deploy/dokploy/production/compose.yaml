@@ -19,39 +19,23 @@ services:
       RESOURCE_BOUND_TOKENS: "true"
       CLIENT_REGISTRATION: cimd
       CIMD_ALLOWED_ORIGINS: https://chatgpt.com
-      UMAMI_MCP_URL: ${UMAMI_MCP_URL:?Set private MCP endpoint}
-      UMAMI_MCP_TOKEN: ${UMAMI_MCP_TOKEN:?Set read-only MCP credential}
+      CONFIG_PATH: /app/mcp.json
+      MCP_UPSTREAM_TOKEN: ${MCP_UPSTREAM_TOKEN:-}
+    configs:
+      - source: mcp-config
+        target: /app/mcp.json
     volumes:
-      - type: bind
-        source: ./config
-        target: /config
-        read_only: true
-        bind:
-          create_host_path: false
       - production-state:/data
-    networks: [edge, analytics]
-    labels:
-      - "traefik.enable=true"
-      - "traefik.docker.network=${TRAEFIK_NETWORK:?Set Traefik network}"
-      - "traefik.http.services.${TRAEFIK_RESOURCE_NAME:?Set a unique production name}.loadbalancer.server.port=80"
-      - "traefik.http.routers.${TRAEFIK_RESOURCE_NAME:?Set a unique production name}.service=${TRAEFIK_RESOURCE_NAME:?Set a unique production name}"
-      - "traefik.http.routers.${TRAEFIK_RESOURCE_NAME:?Set a unique production name}.entrypoints=websecure"
-      - "traefik.http.routers.${TRAEFIK_RESOURCE_NAME:?Set a unique production name}.tls=true"
-      - "traefik.http.routers.${TRAEFIK_RESOURCE_NAME:?Set a unique production name}.tls.certresolver=${TLS_RESOLVER:?Set Traefik certificate resolver}"
-      - >-
-        traefik.http.routers.${TRAEFIK_RESOURCE_NAME:?Set a unique production name}.rule=Host(`${GATEWAY_HOST}`) &&
-        (Path(`/umami/mcp`) ||
-        Path(`/authorize`) || PathPrefix(`/authorize/`) || PathPrefix(`/interaction/`) ||
-        Path(`/token`) || Path(`/revoke`) || Path(`/jwks`) ||
-        Path(`/.well-known/openid-configuration`) || Path(`/.well-known/oauth-authorization-server`) ||
-        Path(`/.well-known/oauth-protected-resource`) ||
-        Path(`/.well-known/oauth-protected-resource/umami/mcp`))
+    networks: [upstreams]
+
+configs:
+  mcp-config:
+    environment: MCP_CONFIG_JSON
+
 networks:
-  edge:
+  upstreams:
     external: true
-    name: ${TRAEFIK_NETWORK}
-  analytics:
-    external: true
-    name: ${UMAMI_NETWORK:?Set private Umami MCP network}
+    name: ${MCP_UPSTREAM_NETWORK:?Set private MCP network}
+
 volumes:
   production-state:
