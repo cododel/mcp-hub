@@ -14,12 +14,14 @@ import { createHub } from '../src/index.js';
 import { totpCode } from './auth-flow.js';
 
 const EVERYTHING = path.resolve('node_modules/@modelcontextprotocol/server-everything/dist/index.js');
+const WRITER = path.resolve('test/fixtures/modern-elicit-server.mjs');
 const ORIGIN = 'http://localhost:3000';
 const PASSWORD = 'test-password';
 const SECRET = base32Encode(Buffer.from('unlock-pages-test-key'));
 
 type Hub = Awaited<ReturnType<typeof createHub>>;
 let dir: string;
+let effectsPath: string;
 let hub: Hub;
 let baseUrl: string;
 let listen: ReturnType<Hub['app']['listen']>;
@@ -43,7 +45,22 @@ afterEach(() => {
 beforeAll(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-hub-unlock-pages-'));
   const configPath = path.join(dir, 'mcp.json');
-  fs.writeFileSync(configPath, JSON.stringify({ mcpServers: { box: { command: process.execPath, args: [EVERYTHING], unlock: { tools: ['get-sum'], maxMinutes: 60 } } } }));
+  effectsPath = path.join(dir, 'effects.log');
+  fs.writeFileSync(effectsPath, '');
+  fs.writeFileSync(configPath, JSON.stringify({
+    mcpServers: {
+      box: { command: process.execPath, args: [EVERYTHING], unlock: { tools: ['get-sum'], maxMinutes: 60 } },
+      writer: {
+        command: process.execPath,
+        args: [WRITER, effectsPath],
+        hub: false,
+        allowTools: ['record_write'],
+        unlock: { tools: ['record_write'], maxMinutes: 0 },
+        passthrough: 'off',
+        subscriptions: 'off'
+      }
+    }
+  }));
   hub = await createHub({ externalUrl: ORIGIN, configPath, dataPath: path.join(dir, 'data'), password: PASSWORD, twoFactor: 'totp', totpSecret: SECRET, idleTimeoutMinutes: 0 });
   await hub.supervisor.waitUntilSettled();
   listen = hub.app.listen(0);
@@ -67,21 +84,26 @@ beforeEach(async () => {
   if (hub) await freshCaller();
 });
 
-async function callSum(args: Record<string, unknown>): Promise<CallToolResult> {
+async function callTool(endpoint: string, token: string, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
   const client = new Client({ name: 'vitest', version: '0.0.0' });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/box/mcp`), { requestInit: { headers: { Authorization: `Bearer ${caller.token}` } } }));
+  await client.connect(new StreamableHTTPClientTransport(new URL(endpoint, baseUrl), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
   try {
-    return (await client.callTool({ name: 'get-sum', arguments: args })) as CallToolResult;
+    return (await client.callTool({ name, arguments: args })) as CallToolResult;
   } finally {
     await client.close();
   }
 }
 
+const callSum = (args: Record<string, unknown>) => callTool('/box/mcp', caller.token, 'get-sum', args);
 const text = (result: CallToolResult) => result.content.map(part => ('text' in part ? part.text : '')).join('\n');
 
 /** A fresh ask; returns the page path and what the form needs. */
-async function ask(args: Record<string, unknown> = { a: Math.random(), b: 1 }) {
-  const answer = text(await callSum(args));
+function ask(args: Record<string, unknown> = { a: Math.random(), b: 1 }) {
+  return approvalPage(callSum(args));
+}
+
+async function approvalPage(result: Promise<CallToolResult>) {
+  const answer = text(await result);
   const link = /http:\/\/localhost:3000(\/unlock\/r\/[\w-]+)/.exec(answer)?.[1];
   if (!link) throw new Error(`no link in: ${answer}`);
   const page = await request(app()).get(link);
@@ -163,6 +185,37 @@ describe('the unlock page', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('stays locked');
     expect(text(await callSum(args))).toContain('denied unlocking server "box"');
+  });
+});
+
+describe('single-call write profile', () => {
+  it.each(['approve', 'deny', 'expire'] as const)('records only an approved write once (%s)', async decision => {
+    const endpoint = '/writer/mcp';
+    const writer = await mintApiToken(hub.store, ORIGIN, new URL(endpoint, ORIGIN), 1, 'writer');
+    const write = () => callTool(endpoint, writer.token, 'record_write', { value: decision });
+    const before = fs.readFileSync(effectsPath, 'utf8');
+    const { link, csrf } = await approvalPage(write());
+    expect(fs.readFileSync(effectsPath, 'utf8')).toBe(before);
+
+    if (decision === 'deny') {
+      expect((await unlock(link, { csrf, action: 'deny' })).status).toBe(200);
+    } else {
+      expect((await unlock(link, {
+        csrf, action: 'unlock', duration: 'once', password: PASSWORD, code: totpCode(SECRET)
+      })).status).toBe(200);
+      if (decision === 'expire') {
+        const grant = hub.store.unlockGrants().find(entry => entry.server === 'writer');
+        expect(grant).toBeDefined();
+        vi.setSystemTime(grant!.expiresAt);
+      }
+    }
+
+    if (decision === 'approve') {
+      expect(text(await write())).toBe('recorded');
+    }
+    expect((await write()).isError).toBe(true);
+    const expected = decision === 'approve' ? before + JSON.stringify(decision) + '\n' : before;
+    expect(fs.readFileSync(effectsPath, 'utf8')).toBe(expected);
   });
 });
 

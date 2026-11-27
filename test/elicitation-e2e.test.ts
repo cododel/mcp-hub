@@ -26,6 +26,7 @@ const PASSWORD = 'test-password';
 const REDIRECT_URI = 'http://localhost:33418/callback';
 
 let tmpDir: string;
+let effectsPath: string;
 let hub: Awaited<ReturnType<typeof createHub>>;
 let httpServer: ReturnType<Awaited<ReturnType<typeof createHub>>['app']['listen']>;
 let baseUrl: string;
@@ -71,13 +72,15 @@ function asInputRequired(result: unknown) {
 
 beforeAll(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-hub-elicit-'));
+  effectsPath = path.join(tmpDir, 'effects.log');
+  fs.writeFileSync(effectsPath, '');
   const configPath = path.join(tmpDir, 'mcp.json');
   fs.writeFileSync(
     configPath,
     JSON.stringify({
       mcpServers: {
         elicit: { command: process.execPath, args: [FIXTURE] },
-        locked: { command: process.execPath, args: [FIXTURE], unlock: { tools: ['confirm_twice'], maxMinutes: 0 } },
+        locked: { command: process.execPath, args: [FIXTURE, effectsPath], unlock: { tools: ['confirm_twice'], maxMinutes: 0 } },
         // A second server that may also ask, so the state binding is actually
         // reached — against the switched-off one the hub never looks at it.
         elsewhere: { command: process.execPath, args: [FIXTURE] },
@@ -116,6 +119,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   httpServer?.close();
+  hub?.stopMaintenance();
   hub?.watcher.stop();
   await hub?.supervisor.stop();
   fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -141,12 +145,15 @@ describe('one approved call can finish asking upstream questions', () => {
       const name = viaHub ? 'call_tool' : 'confirm_twice';
       const args = viaHub ? through('locked', 'confirm_twice') : {};
       const answer = { confirm: { action: 'accept', content: { confirm: true } } };
+      const before = fs.readFileSync(effectsPath, 'utf8');
       const first = asInputRequired(await call(client, name, args));
       expect(first.inputRequests?.confirm?.params.message).toContain('First question?');
       expect(hub.store.unlockGrants().find(grant => grant.id === id)?.kind).toBe('continuation');
       const second = asInputRequired(await call(client, name, { ...args, inputResponses: answer, requestState: first.requestState }));
       expect(second.inputRequests?.confirm?.params.message).toContain('Second question?');
+      expect(fs.readFileSync(effectsPath, 'utf8')).toBe(before);
       const done = await call(client, name, { ...args, inputResponses: answer, requestState: second.requestState });
+      expect(fs.readFileSync(effectsPath, 'utf8')).toBe(before + 'confirm_twice\n');
       expect(JSON.stringify(done)).toContain('asked twice');
       expect(hub.store.unlockGrants().some(grant => grant.id === id)).toBe(false);
     } finally {

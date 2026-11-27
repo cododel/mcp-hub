@@ -16,6 +16,7 @@
  * `inputRequired` below would be answered by the SDK's legacy shim instead of
  * travelling as a result.
  */
+import { appendFileSync } from 'node:fs';
 import { acceptedContent, inputRequired, CLIENT_CAPABILITIES_META_KEY, McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
@@ -36,6 +37,8 @@ const ELICIT_SCHEMA = {
  * hub writes when it forwards on behalf of a client that can answer.
  */
 const canAsk = (ctx) => (ctx.mcpReq.envelope?.[CLIENT_CAPABILITIES_META_KEY]?.elicitation ?? undefined) !== undefined;
+
+const effectsPath = process.argv[2];
 
 serveStdio(() => {
   const server = new McpServer({ name: 'modern-elicit-fixture', version: '1.0.0' });
@@ -86,6 +89,7 @@ serveStdio(() => {
           requestState: 'round-two',
         });
       }
+      if (effectsPath) appendFileSync(effectsPath, 'confirm_twice\n');
       return { content: [{ type: 'text', text: 'asked twice' }] };
     }
   );
@@ -118,6 +122,17 @@ serveStdio(() => {
       };
     }
   );
+
+  if (effectsPath) {
+    server.registerTool(
+      'record_write',
+      { description: 'Record a test value.', inputSchema: z.object({ value: z.string() }) },
+      async ({ value }) => {
+        appendFileSync(effectsPath, JSON.stringify(value) + '\n');
+        return { content: [{ type: 'text', text: 'recorded' }] };
+      }
+    );
+  }
 
   return server;
 });
