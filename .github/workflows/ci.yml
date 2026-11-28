@@ -3,8 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
+  workflow_dispatch:
   schedule:
     # So a dependency advisory published after the last push still reaches
     # someone. Without it `audit` only ever runs on a change, which is the one
@@ -88,8 +88,7 @@ jobs:
           cache: npm
       # `--ignore-scripts`: an audit has no business running install hooks.
       - run: npm ci --ignore-scripts
-      # The whole tree, not `--omit=dev`. This package is published with
-      # provenance, so what builds it is part of what ships.
+      # Audit build-time dependencies as well as the runtime tree.
       - run: npm audit --audit-level=high
 
       # The note above the pin claims it is on the active LTS major; this is
@@ -261,61 +260,21 @@ jobs:
           exit-code: "1"
           skip-setup-trivy: true
 
-  # A release gate, not a pull-request one. `if:` restricts it to tag pushes, so
-  # it never appears on a pull request and the required status checks on main
-  # are untouched — adding a job name is safe, renaming or removing one is not.
-  # `publish` needs it, which is what makes the gate mechanical rather than a
-  # thing somebody remembers to check at eleven at night.
-  #
-  # Only the two cheap tiers: the docker tier builds an image, and `publish` is
-  # about to build the same one two lines further down. It runs nightly and on
-  # any pull request that touches e2e/ or demo/, which is where it earns its
-  # keep.
+
   e2e:
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci --ignore-scripts
-      - run: npm run build
-      - run: npm run test:e2e
-        env:
-          MCPHUB_E2E_TIERS: inproc,process
+    uses: ./.github/workflows/e2e.yml
 
   publish:
-    needs: [test, codeql, secret-scan, container-scan, e2e]
-    # `e2e` only runs on tags, and a *skipped* dependency skips its dependents
-    # by default — which would have quietly stopped every push to main from
-    # publishing `latest`. `!cancelled()` lets a skipped need through; the two
-    # `contains` guards put back the part that matters, which is that nothing
-    # actually failed.
-    if: >-
-      github.event_name == 'push' &&
-      !cancelled() &&
-      !contains(needs.*.result, 'failure') &&
-      !contains(needs.*.result, 'cancelled')
+    needs: [test, audit, codeql, secret-scan, container-scan, e2e]
+    if: github.repository == 'cododel/mcp-hub' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Validate release tag provenance
-        if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # Same daily apt expiry as container-scan, and it has to be repeated here:
-      # this job builds from its own cache scope, so a fresh scan says nothing
-      # about what is pushed unless both are given the same date.
       - id: epoch
         run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -323,49 +282,24 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/ni-c/mcp-hub
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - name: Publish gateway image
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: true
           platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          tags: ghcr.io/cododel/mcp-hub:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/cododel/mcp-hub
+            org.opencontainers.image.revision=${{ github.sha }}
           build-args: APT_SECURITY_EPOCH=${{ steps.epoch.outputs.day }}
           sbom: true
           provenance: mode=max
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      # Same tags for the proxy: the two images read the same mcp.json with the
-      # same parser, so running mismatched versions is a configuration bug
-      # waiting to happen. Publishing them in lockstep makes that hard to do.
-      - id: meta-proxy
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/ni-c/mcp-hub-docker-proxy
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: Dockerfile.docker-proxy
-          push: true
-          platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.meta-proxy.outputs.tags }}
-          labels: ${{ steps.meta-proxy.outputs.labels }}
-          build-args: APT_SECURITY_EPOCH=${{ steps.epoch.outputs.day }}
-          sbom: true
-          provenance: mode=max
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=gateway
+          cache-to: type=gha,scope=gateway,mode=max
+      - name: Record image digest
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          printf 'Gateway image: `ghcr.io/cododel/mcp-hub@%s`\n' "$IMAGE_DIGEST" >> "$GITHUB_STEP_SUMMARY"

@@ -1,46 +1,8 @@
-name: E2E
-
-# The end-to-end suite: a hub in another process, and in a container, driven by
-# real clients over real HTTP. It is deliberately NOT part of ci.yml.
-#
-# Two reasons, both structural. It takes minutes rather than seconds, and
-# `npm test` being fast is a promise CONTRIBUTING.md makes to contributors. And
-# ci.yml's job names are the required status checks on main — adding a job there
-# means every pull request waits for it, while adding a *workflow* here means
-# the checks on main are untouched and a failure is loud but advisory.
-#
-# The tag-gated half of the gate lives in ci.yml as a job called `e2e`, which
-# `publish` depends on. Adding a job name is safe; renaming or removing one is
-# what breaks branch protection.
+name: End-to-end tests
 
 on:
-  schedule:
-    # Not on the hour: everything else in the world runs then, and a nightly
-    # that competes for runners is a nightly that times out.
-    - cron: '17 3 * * *'
+  workflow_call:
   workflow_dispatch:
-  pull_request:
-    # The most valuable four lines in this file. Without them the suite is never
-    # exercised on the pull request that changes it, and whoever breaks it finds
-    # out from a scheduled run nobody is watching. With them it runs only where
-    # it is relevant, so it never becomes a de-facto gate on unrelated work.
-    paths:
-      - 'e2e/**'
-      - 'vitest.e2e.config.ts'
-      - 'tsconfig.e2e.json'
-      - 'demo/**'
-      - 'src/timings.ts'
-      # The demo suite asserts the shape the meta-tools answer in. Changing
-      # that shape is exactly what 0.11.0 did, and the nightly was the first
-      # thing to say so — days after the pull request that did it was green.
-      - 'src/hub.ts'
-      - '.github/workflows/e2e.yml'
-      # The suite runs on whatever vitest the lockfile pins, so a dependency
-      # bump can break it as surely as an edit to it can — vitest 5 removed
-      # the `vitest/reporters` subpath the budget reporter imported, and the
-      # pull request that bumped it touched only these two files.
-      - 'package.json'
-      - 'package-lock.json'
 
 permissions:
   contents: read
@@ -149,38 +111,3 @@ jobs:
         with:
           name: e2e-junit-${{ matrix.tier }}
           path: junit-${{ matrix.tier }}.xml
-
-  # A nightly that nobody watches is a nightly that is red by default within a
-  # month. One issue, reopened and updated rather than duplicated, is the only
-  # artefact that survives not reading email.
-  report:
-    needs: e2e
-    if: always() && github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const failed = ${{ needs.e2e.result != 'success' }};
-            const title = 'E2E nightly failing';
-            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const { data: open } = await github.rest.issues.listForRepo({
-              ...context.repo, state: 'open', labels: 'e2e-nightly'
-            });
-            const existing = open.find(issue => issue.title === title);
-            if (failed) {
-              const body = `The nightly end-to-end run failed.\n\n${run}`;
-              if (existing) {
-                await github.rest.issues.createComment({ ...context.repo, issue_number: existing.number, body });
-              } else {
-                await github.rest.issues.create({ ...context.repo, title, body, labels: ['e2e-nightly'] });
-              }
-            } else if (existing) {
-              await github.rest.issues.createComment({
-                ...context.repo, issue_number: existing.number, body: `Green again.\n\n${run}`
-              });
-              await github.rest.issues.update({ ...context.repo, issue_number: existing.number, state: 'closed' });
-            }

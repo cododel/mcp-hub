@@ -1,6 +1,7 @@
 {
   "name": "@ni-c/mcp-hub",
   "version": "0.13.1",
+  "private": true,
   "description": "Serve multiple stdio MCP servers from one container: Claude-Code-style mcpServers config, path-based routing, hub meta-tools, and CIMD-first OAuth 2.1 + API tokens for ChatGPT, Claude and any Streamable-HTTP MCP client.",
   "keywords": [
     "mcp",
@@ -17,12 +18,9 @@
   "author": "Willi Thiel <github@willithiel.net>",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ni-c/mcp-hub.git"
+    "url": "git+https://github.com/cododel/mcp-hub.git"
   },
-  "bugs": {
-    "url": "https://github.com/ni-c/mcp-hub/issues"
-  },
-  "homepage": "https://mcp-hub.ni-c.de",
+  "homepage": "https://github.com/cododel/mcp-hub",
   "funding": "https://github.com/sponsors/ni-c",
   "engines": {
     "node": ">=24"
@@ -40,9 +38,6 @@
     "public/admin",
     "CHANGELOG.md"
   ],
-  "publishConfig": {
-    "access": "public"
-  },
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
@@ -56,7 +51,6 @@
     "typecheck:test": "tsc -p tsconfig.test.json",
     "e2e:record": "tsx e2e/tools/record.ts",
     "e2e:curate": "tsx e2e/tools/curate.ts",
-    "prepublishOnly": "npm test && npm run build",
     "assets": "svg-asset-set",
     "assets:check": "svg-asset-set --check",
     "assets:unlock": "node scripts/unlock-screenshots.mjs",
