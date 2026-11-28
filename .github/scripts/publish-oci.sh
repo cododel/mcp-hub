@@ -38,5 +38,8 @@ for image in mcp-hub mcp-hub-docker-proxy; do
     ' > /dev/null
   done < <(jq -r '.manifests[] | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest") | .digest' <<< "$index")
   digest=$(skopeo manifest-digest <(skopeo inspect --raw "docker://$release"))
+  if [[ $image == mcp-hub ]]; then
+    printf 'gateway_digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+  fi
   printf '`%s@%s`\n\n' "$target" "$digest" >> "$GITHUB_STEP_SUMMARY"
 done

@@ -193,4 +193,40 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - run: sudo apt-get update && sudo apt-get install -y skopeo
-      - run: bash .github/scripts/publish-oci.sh
+      - id: images
+        run: bash .github/scripts/publish-oci.sh
+    outputs:
+      gateway_digest: ${{ steps.images.outputs.gateway_digest }}
+
+  dokploy:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Pin the published gateway on deploy/production
+        id: manifest
+        env:
+          GATEWAY_DIGEST: ${{ needs.publish.outputs.gateway_digest }}
+        run: bash .github/scripts/dokploy-manifest.sh
+      - name: Trigger the Compose webhook
+        if: steps.manifest.outputs.commit != ''
+        env:
+          DOKPLOY_WEBHOOK_URL: ${{ secrets.DOKPLOY_WEBHOOK_URL }}
+          RELEASE_COMMIT: ${{ steps.manifest.outputs.commit }}
+        run: |
+          if [[ -z "$DOKPLOY_WEBHOOK_URL" ]]; then
+            echo "Release manifest ready. Set DOKPLOY_WEBHOOK_URL to enable deployment." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          payload=$(jq -nc --arg id "$RELEASE_COMMIT" --arg message "Deploy MCP Hub $GITHUB_SHA" \
+            '{ref:"refs/heads/deploy/production",head_commit:{id:$id,message:$message},commits:[{modified:["deploy/dokploy/production/compose.yaml"]}]}')
+          status=$(curl --silent --proto '=https' --connect-timeout 10 --max-time 30 \
+            --output "$RUNNER_TEMP/dokploy-response.json" --write-out '%{http_code}' \
+            --header 'Content-Type: application/json' --header 'X-GitHub-Event: push' \
+            --data "$payload" "$DOKPLOY_WEBHOOK_URL")
+          [[ $status == 200 ]] && jq -e '.message == "Compose deployed successfully"' "$RUNNER_TEMP/dokploy-response.json" >/dev/null || {
+            echo "::error::Dokploy did not acknowledge the deployment (HTTP $status)"
+            exit 1
+          }

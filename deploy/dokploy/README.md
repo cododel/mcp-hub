@@ -67,7 +67,11 @@ Verify ownership for UID 1000 and private key permissions. Compare the restored 
 
 ## Deploy a CI-built release
 
-After a green release workflow, use the verified gateway reference from the CI summary. In the production Compose service replace `build` and `pull_policy: build` with `image: ghcr.io/cododel/mcp-hub@sha256:<digest>` and `pull_policy: always`. Keep the current Compose project, `production-state` volume, hostname and network settings. Configure Dokploy registry access if the package is private.
+After publication on `main`, CI writes the verified GHCR gateway digest into `deploy/dokploy/production/compose.yaml` on the generated `deploy/production` branch. The Compose service on that branch pulls the image. The first successful publication creates the branch even if the webhook secret is absent.
+
+In the existing Dokploy Compose service, select Git as the source with the repository URL, branch `deploy/production`, the same Compose path and Auto Deploy enabled. Keep the project, volume, domain and networks. Configure GHCR read access if the package is private. Use the workflow as the sole webhook sender to avoid duplicate deployments from a repository push integration.
+
+Copy the service's Deployments webhook URL into the GitHub Actions repository secret `DOKPLOY_WEBHOOK_URL`. CI sends the release branch and manifest path after publication. A successful webhook acknowledges the deployment request. Check Deployments in Dokploy for the final result. For an initial setup after the branch has been generated, use Deploy once or run CI on the current main revision.
 
 Before switching, record the current image reference and back up `/data` with gateway writes stopped. After switching check the healthcheck, operator login and a permitted MCP call. To roll back, restore the previous image reference and restore the saved volume if the newer version changed state that the previous version cannot read.
 
