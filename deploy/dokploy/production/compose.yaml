@@ -1,0 +1,35 @@
+---
+services:
+  gateway:
+    pull_policy: always
+    user: 1000:1000
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+    - ALL
+    security_opt:
+    - no-new-privileges:true
+    tmpfs:
+    - "/tmp:size=64m,mode=1777"
+    mem_limit: 1g
+    pids_limit: 300
+    environment:
+      EXTERNAL_URL: https://${GATEWAY_HOST:-mcp-hub.cododel.dev}
+      OPERATOR_SETUP: web
+      MANAGED_CONSOLE: 'true'
+      RESOURCE_BOUND_TOKENS: 'true'
+      CLIENT_REGISTRATION: cimd
+      CIMD_ALLOWED_ORIGINS: https://chatgpt.com
+      CONFIG_PATH: "/data/mcp.json"
+    volumes:
+    - production-state:/data
+    networks:
+      upstreams:
+        interface_name: mcpprivate
+    image: ghcr.io/cododel/mcp-hub@sha256:534b9696fff05550bd907c5e58e07c0c5d4e16aaba2687c4e5b4178d8fcc6ee8
+networks:
+  upstreams:
+    external: true
+    name: mcp-private
+volumes:
+  production-state:
