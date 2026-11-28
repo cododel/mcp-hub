@@ -19,8 +19,8 @@ export const DOCKER_SOCKET = '/var/run/docker.sock';
 
 export const hasDockerSocket = ((): boolean => {
   try {
-    // accessSync returns undefined on success and throws on failure.
-    return fs.statSync(DOCKER_SOCKET).isSocket() && fs.accessSync(DOCKER_SOCKET, fs.constants.R_OK | fs.constants.W_OK) === undefined;
+    fs.accessSync(DOCKER_SOCKET, fs.constants.R_OK | fs.constants.W_OK);
+    return fs.statSync(DOCKER_SOCKET).isSocket();
   } catch {
     return false;
   }

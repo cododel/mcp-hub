@@ -159,6 +159,8 @@ jobs:
         env:
           MCPHUB_E2E_TIERS: docker
           MCPHUB_EXPECT_DOCKER: "1"
+          # Compose extends a checked image tagged in the runner daemon's image store.
+          BUILDX_BUILDER: default
           MCPHUB_E2E_IMAGE: localhost:5000/mcp-hub:checked
         run: |
           bun --bun run test:e2e -- --reporter=default --reporter=junit --outputFile=junit-docker.xml

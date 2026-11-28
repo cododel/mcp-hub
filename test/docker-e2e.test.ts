@@ -24,7 +24,8 @@ import { buildCreateRequest } from '../src/sandbox/container-spec.js';
 const DOCKER_SOCKET = '/var/run/docker.sock';
 const hasDocker = (() => {
   try {
-    return fs.statSync(DOCKER_SOCKET).isSocket() && fs.accessSync(DOCKER_SOCKET, fs.constants.R_OK | fs.constants.W_OK) === undefined;
+    fs.accessSync(DOCKER_SOCKET, fs.constants.R_OK | fs.constants.W_OK);
+    return fs.statSync(DOCKER_SOCKET).isSocket();
   } catch {
     return false;
   }
