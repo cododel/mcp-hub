@@ -226,7 +226,7 @@ export class UpstreamAuth {
     }
     const registered = await this.registerDynamically(discovery);
     this.provider().saveClientInformation(registered, { issuer: issuerOf(discovery) });
-    console.log(`mcp-hub: registered with ${logSafe(discovery.authorizationServerUrl)} for upstream "${logSafe(this.identity.serverName)}"`);
+    console.log(`mcp-hub: registered with ${new URL(discovery.authorizationServerUrl).origin} for upstream "${logSafe(this.identity.serverName)}"`);
     return registered;
   }
 

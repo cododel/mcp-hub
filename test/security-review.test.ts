@@ -193,7 +193,13 @@ describe('upstream OAuth network boundary', () => {
     const fetchSpy = vi.fn(async (_input: unknown, _init?: RequestInit) => Response.json({ client_id: 'internal-client' }));
     vi.stubGlobal('fetch', fetchSpy);
     const auth = new UpstreamAuth('test', config('http://internal.example/mcp'), new AuthStore(directory()), 'http://localhost/');
-    await expect(auth.clientInformation(discovery('http://127.0.0.1/register'))).resolves.toMatchObject({ client_id: 'internal-client' });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const discovered = {
+      ...discovery('http://127.0.0.1/register'),
+      authorizationServerUrl: 'https://user:password@authorization.example:8443/tenant?state=private#fragment'
+    };
+    await expect(auth.clientInformation(discovered)).resolves.toMatchObject({ client_id: 'internal-client' });
+    expect(log.mock.calls).toEqual([['mcp-hub: registered with https://authorization.example:8443 for upstream "test"']]);
     expect(String(fetchSpy.mock.calls[0]?.[0])).toBe('http://127.0.0.1/register');
   });
   it('refuses plaintext authorization endpoints for public upstreams', async () => {
