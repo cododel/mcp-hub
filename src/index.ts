@@ -451,10 +451,6 @@ export async function createHub(options: HubOptions) {
     next();
   };
 
-  // The per-client gate sits between bearer auth and the resource check on
-  // every authenticated route: bearer first so only authenticated clients
-  // create gate state, gate before the resource check so rejected-resource
-  // requests count as load too — they cost the same work.
   const gate = new ClientRequestGate(requestsPerMinute, maxConcurrentRequests, maxConcurrentStreams);
 
   // /health reports the same fleet-wide view as the /hub aggregate — every
@@ -464,7 +460,7 @@ export async function createHub(options: HubOptions) {
   if (!managedMode) app.get('/health', bearer, gate.requestMiddleware, requireResourceFor(() => hubResource), healthHandler(supervisor));
 
   const requireRouteResource = requireResourceFor(req => resourceUrlForRoute(origin, String(req.params.name), managedMode));
-  const parseMcpJson = express.json({ limit: options.mcpBodyLimit ?? '1mb' });
+  const admitMcp = gate.mcpMiddleware(express.json({ limit: options.mcpBodyLimit ?? '1mb' }));
 
   const dispatch = (name: string) => async (req: Request, res: Response, next: NextFunction) => {
     if (!managedMode && name === 'hub') {
@@ -493,11 +489,7 @@ export async function createHub(options: HubOptions) {
   };
 
   for (const route of managedMode ? ['/mcp/:name'] : ['/:name', '/:name/mcp']) {
-    // parseMcpJson ahead of the gate, which is a change of order: the gate has
-    // to tell a `subscriptions/listen` POST from an ordinary one, and that only
-    // shows in the parsed body. Authorization still runs first, so the parse is
-    // bounded by mcpBodyLimit and only ever done for a caller allowed to be here.
-    app.all(route, bearer, requireRouteResource, parseMcpJson, gate.middleware, (req: Request, res: Response, next: NextFunction) =>
+    app.all(route, bearer, requireRouteResource, admitMcp, (req: Request, res: Response, next: NextFunction) =>
       void dispatch(String(req.params.name))(req, res, next).catch(next)
     );
   }

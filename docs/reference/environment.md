@@ -77,7 +77,7 @@ The proxy image (`ghcr.io/ni-c/mcp-hub-docker-proxy`) reads its own set:
 |---|---|---|
 | `MCP_BODY_LIMIT` | `1mb` | Maximum JSON body for authenticated MCP requests. Any Express/`bytes` size string. |
 | `MCP_REQUESTS_PER_MINUTE` | `120` | MCP requests per minute **per OAuth client**. Positive integer. |
-| `MCP_MAX_CONCURRENT_REQUESTS` | `4` | In-flight MCP requests per OAuth client — `POST`s carrying JSON-RPC, so this is the work a child server is doing at once. Positive integer. |
+| `MCP_MAX_CONCURRENT_REQUESTS` | `4` | Maximum concurrent body parses per OAuth client, and a separate limit of the same size on concurrent ordinary MCP requests. Listening streams use their own budget after parsing. Positive integer. |
 | `MCP_MAX_CONCURRENT_STREAMS` | `32` | Open listening streams per OAuth client: a 2025-era `GET`, or a `2026-07-28` [`subscriptions/listen`](/guide/subscriptions) `POST` whose response stays open. Both are the standing channel rather than work in progress, so neither is charged to the budget above. Bounds how many sessions one client may hold open, not how much work it may cause. Positive integer. |
 | `MCP_UNLOCK_SWEEP_INTERVAL_MS` | `5000` | How often the hub looks for [unlocks](/guide/unlock) that ended, including ones the admin CLI ended, to put a whole-locked server to sleep or restart it. |
 | `MCP_CALL_TIMEOUT_MS` | `300000` | Deadline for one forwarded tool call or request. When it runs out the hub cancels the call at the child and answers with an error. Raise it only for a deployment that genuinely runs long tools; a stuck call holds one of the concurrency slots above. Values above `2147483647`, the longest a timer can wait, are cut to it. Positive integer. |

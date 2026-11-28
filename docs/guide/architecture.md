@@ -105,12 +105,12 @@ The order of the middleware is deliberate:
    OAuth endpoints, where a caller has no token yet.
 2. **Resource check** — the token's audience must match this endpoint;
    `/health` shares the `/hub` resource.
-3. **Body parsing** — capped at `MCP_BODY_LIMIT`, and only now, so an
-   unauthenticated request never allocates a megabyte.
-4. **Per-client gate** — requests per minute, in-flight concurrency and open
-   streams, keyed by OAuth client rather than IP. After the parse, because a
-   `subscriptions/listen` POST belongs to the stream budget and only the parsed
-   body says which kind of POST this is.
+3. **Admission and parsing** — charge the OAuth client's minute quota once.
+   GET goes directly to the stream budget. Other methods reserve a parser slot
+   for the duration of JSON parsing. Each client has up to
+   `MCP_MAX_CONCURRENT_REQUESTS` parser slots, with bodies capped at `MCP_BODY_LIMIT`.
+4. **Dispatch limits** — ordinary requests occupy an in-flight slot. A GET or
+   a `subscriptions/listen` POST occupies a stream slot until its response ends.
 5. **Routing** — to `/hub`, to one server's proxy, or 404.
 
 An unauthenticated request costs one token lookup and nothing more: no bcrypt,

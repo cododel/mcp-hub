@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ManagedServer, listAllTools } from '../src/supervisor.js';
@@ -198,10 +199,11 @@ describe('LoginRateLimiter', () => {
 
 /** Collects the finish/close handlers so a test can end the request itself. */
 const stubResponse = () => {
-  const listeners = new Map<string, () => void>();
+  const listeners = new EventEmitter();
   const body: Record<string, unknown>[] = [];
   const response = {
-    once: (event: string, handler: () => void) => listeners.set(event, handler),
+    once: listeners.once.bind(listeners),
+    off: listeners.off.bind(listeners),
     set: () => response,
     status: () => response,
     json: (payload: Record<string, unknown>) => {
@@ -212,17 +214,20 @@ const stubResponse = () => {
   return { response, listeners, body };
 };
 
+const alreadyParsed = (_req: Request, _res: Response, next: NextFunction) => next();
+
 describe('ClientRequestGate', () => {
   it('limits concurrent requests per OAuth client and releases on finish', () => {
     const gate = new ClientRequestGate(10, 1, 10);
+    const admit = gate.mcpMiddleware(alreadyParsed);
     const { response, listeners } = stubResponse();
     const request = { method: 'POST', auth: { clientId: 'client-1' } } as Request;
     let passed = 0;
-    gate.middleware(request, response, (() => passed++) as NextFunction);
-    gate.middleware(request, response, (() => passed++) as NextFunction);
+    admit(request, response, (() => passed++) as NextFunction);
+    admit(request, response, (() => passed++) as NextFunction);
     expect(passed).toBe(1);
-    listeners.get('finish')?.();
-    gate.middleware(request, response, (() => passed++) as NextFunction);
+    listeners.emit('finish');
+    admit(request, response, (() => passed++) as NextFunction);
     expect(passed).toBe(2);
   });
 
@@ -231,15 +236,16 @@ describe('ClientRequestGate', () => {
     // open for its lifetime, so counting it as in-flight work locked a client
     // out of its own hub after `maxConcurrent` connected sessions.
     const gate = new ClientRequestGate(100, 1, 10);
+    const admit = gate.mcpMiddleware(alreadyParsed);
     const { response } = stubResponse();
     const clientId = 'client-1';
     let passed = 0;
     const next = (() => passed++) as NextFunction;
 
-    for (let i = 0; i < 4; i++) gate.middleware({ method: 'GET', auth: { clientId } } as Request, response, next);
+    for (let i = 0; i < 4; i++) admit({ method: 'GET', auth: { clientId } } as Request, response, next);
     expect(passed).toBe(4);
 
-    gate.middleware({ method: 'POST', auth: { clientId } } as Request, response, next);
+    admit({ method: 'POST', auth: { clientId } } as Request, response, next);
     expect(passed).toBe(5);
   });
 
@@ -251,18 +257,45 @@ describe('ClientRequestGate', () => {
     // of four a handful of subscribed clients would lock every tool call on the
     // hub out with a 429 while nothing was actually running.
     const gate = new ClientRequestGate(100, 1, 10);
+    const admit = gate.mcpMiddleware(alreadyParsed);
     const { response } = stubResponse();
     const clientId = 'client-1';
     let passed = 0;
     const next = (() => passed++) as NextFunction;
     const listen = { method: 'POST', body: { jsonrpc: '2.0', id: 1, method: 'subscriptions/listen' }, auth: { clientId } } as Request;
 
-    for (let i = 0; i < 4; i++) gate.middleware(listen, response, next);
+    for (let i = 0; i < 4; i++) admit(listen, response, next);
     expect(passed).toBe(4);
 
     // The one in-flight slot is still free for real work.
-    gate.middleware({ method: 'POST', body: { method: 'tools/call' }, auth: { clientId } } as Request, response, next);
+    admit({ method: 'POST', body: { method: 'tools/call' }, auth: { clientId } } as Request, response, next);
     expect(passed).toBe(5);
+  });
+
+  it('releases the parser on disconnect while an earlier parse callback is still pending', () => {
+    const gate = new ClientRequestGate(10, 1, 2);
+    const parse = vi.fn((_req: Request, _res: Response, _done: NextFunction) => {});
+    const admit = gate.mcpMiddleware(parse);
+    const req = { method: 'POST', auth: { clientId: 'client' } } as Request;
+    const first = stubResponse();
+    const next = vi.fn();
+    admit(req, first.response, next);
+    const blocked = stubResponse();
+    admit(req, blocked.response, next);
+    expect(blocked.body.at(-1)).toMatchObject({ error: { message: 'Too many concurrent MCP requests' } });
+    expect(parse).toHaveBeenCalledTimes(1);
+
+    first.response.destroyed = true;
+    first.listeners.emit('close');
+    const second = stubResponse();
+    admit(req, second.response, next);
+    expect(parse).toHaveBeenCalledTimes(2);
+    parse.mock.calls[0][2]();
+    expect(next).not.toHaveBeenCalled();
+    admit(req, stubResponse().response, next);
+    expect(parse).toHaveBeenCalledTimes(2);
+    parse.mock.calls[1][2]();
+    expect(next).toHaveBeenCalledOnce();
   });
 
   it('charges a plain GET route such as /health to the request budget', () => {
@@ -280,20 +313,21 @@ describe('ClientRequestGate', () => {
 
   it('still bounds how many streams one client may hold open', () => {
     const gate = new ClientRequestGate(100, 4, 2);
+    const admit = gate.mcpMiddleware(alreadyParsed);
     const { response, listeners, body } = stubResponse();
     const request = { method: 'GET', auth: { clientId: 'client-1' } } as Request;
     let passed = 0;
     const next = (() => passed++) as NextFunction;
 
-    gate.middleware(request, response, next);
-    gate.middleware(request, response, next);
-    gate.middleware(request, response, next);
+    admit(request, response, next);
+    admit(request, response, next);
+    admit(request, response, next);
     expect(passed).toBe(2);
     expect(body.at(-1)).toMatchObject({ error: { message: 'Too many concurrent MCP streams' } });
 
     // A client that drops its connection frees the slot again.
-    listeners.get('close')?.();
-    gate.middleware(request, response, next);
+    listeners.emit('close');
+    admit(request, response, next);
     expect(passed).toBe(3);
   });
 });
