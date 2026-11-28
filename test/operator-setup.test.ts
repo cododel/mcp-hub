@@ -63,10 +63,11 @@ it('configures the operator once, then opens OAuth and preserves credentials acr
   await client.get('/livez').expect(200);
   await client.get('/.well-known/oauth-authorization-server').expect(503);
   await client.get('/hub').expect(503);
-  const firstPage = await client.get('/setup').expect(200).expect('Cache-Control', 'no-store');
+  const firstPage = await client.get('/setup').expect(200).expect('Cache-Control', 'no-store').expect('Referrer-Policy', 'same-origin');
   expect(firstPage.text).not.toContain(code!);
   await submit({ setupCode: 'invalid' }).expect(403);
-  const form = await submit({ setupCode: code! }).expect(200);
+  await client.post('/setup').set('Origin', 'null').type('form').send({ setupCode: code! }).expect(403);
+  const form = await submit({ setupCode: code! }).expect(200).expect('Referrer-Policy', 'same-origin');
   expect(form.text).toContain('<svg');
   const ticket = form.text.match(/name="ticket" value="([^"]+)"/)?.[1];
   const secret = form.text.match(/Manual setup key <code>([^<]+)<\/code>/)?.[1];

@@ -92,6 +92,8 @@ export function createOperatorSetupRoutes(file: string, origin: string, factors:
   console.log(`mcp-hub: one-time setup code for ${origin}/setup (15 minutes): ${code}`);
 
   router.use(authSecurityHeaders, (_req, res, next) => {
+    // no-referrer makes browsers send Origin: null on native form POSTs.
+    res.set('Referrer-Policy', 'same-origin');
     if (factors.enabled) { res.sendStatus(404); return; }
     if (Date.now() >= expiresAt) {
       code = undefined;
