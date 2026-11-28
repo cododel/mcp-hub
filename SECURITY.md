@@ -2,9 +2,9 @@
 
 ## Reporting a vulnerability
 
-Please use [GitHub private vulnerability reporting](https://github.com/ni-c/mcp-hub/security/advisories/new). Do not open a public issue for an unpatched vulnerability and do not include real credentials, tokens, hostnames or private configuration in a report.
+Contact the maintainer of `cododel/mcp-hub` through a private channel you already use with them. Redact credentials, tokens, private hostnames and configuration from the report.
 
-Only the latest release and the current `main` branch receive security fixes.
+Security fixes are developed for the fork’s current `main` branch.
 
 ## Trust model
 

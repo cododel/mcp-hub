@@ -1,12 +1,12 @@
 # Contributing
 
-Thanks for taking the time. Small, focused changes with tests land fastest.
+Start from the fork’s `main` and follow the repository [workflow](AGENTS.md).
 
 ## Development setup
 
 ```sh
-git clone https://github.com/ni-c/mcp-hub.git && cd mcp-hub
-npm install
+git clone https://github.com/cododel/mcp-hub.git && cd mcp-hub
+npm ci --ignore-scripts
 npm test          # vitest: config, OAuth flow, proxy, hub, hot reload, API tokens
 npm run dev       # tsx; needs EXTERNAL_URL, PASSWORD, CONFIG_PATH, DATA_PATH
 ```
@@ -51,9 +51,6 @@ EXTERNAL_URL=http://localhost:3000 PASSWORD=dev \
 - **No new runtime dependencies** without a very good reason; the small tree is
   a feature.
 
-## Questions and bugs
+## Reporting bugs
 
-- Questions and ideas → [Discussions](https://github.com/ni-c/mcp-hub/discussions)
-- Reproducible problems → [Issues](https://github.com/ni-c/mcp-hub/issues)
-- Vulnerabilities → [private reporting](https://github.com/ni-c/mcp-hub/security/advisories/new),
-  never a public issue — see [SECURITY.md](SECURITY.md)
+Share reproducible problems with the maintainer of `cododel/mcp-hub`. For vulnerabilities, follow the [security policy](SECURITY.md).
