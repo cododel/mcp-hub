@@ -124,6 +124,11 @@ jobs:
           docker run --rm -d -p 127.0.0.1:5000:5000 --name mcp-ci-registry registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
       - name: Build and import images without changing digests
         run: bash .github/scripts/build-oci.sh
+      - name: Verify HTTP Zstandard policy in the checked gateway
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp:mode=1777 \
+            -v "$PWD/.github/scripts/check-gateway-encoding.mjs:/app/.github/scripts/check-gateway-encoding.mjs:ro" \
+            --entrypoint bun localhost:5000/mcp-hub:checked /app/.github/scripts/check-gateway-encoding.mjs
       - name: Scan gateway image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -182,8 +187,6 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Require reviewed Zstandard evidence for the pinned Bun image
-        run: bash .github/scripts/check-base-image-pin.sh --release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: checked-images-*

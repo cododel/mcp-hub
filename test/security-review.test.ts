@@ -202,6 +202,20 @@ describe('upstream OAuth network boundary', () => {
     expect(log.mock.calls).toEqual([['mcp-hub: registered with https://authorization.example:8443 for upstream "test"']]);
     expect(String(fetchSpy.mock.calls[0]?.[0])).toBe('http://127.0.0.1/register');
   });
+  it('disables Bun decompression for private upstream OAuth registration and cancels coded errors', async () => {
+    const cancel = vi.fn();
+    const send = vi.fn(async (_url: URL | string | Request, _init?: RequestInit) => new Response(
+      new ReadableStream({ cancel }), { status: 401, headers: { 'content-encoding': 'ZSTD' } }
+    ));
+    vi.stubGlobal('fetch', send);
+    const auth = new UpstreamAuth('test', config('http://127.0.0.1/mcp'), new AuthStore(directory()), 'http://localhost/');
+    await expect(auth.clientInformation(discovery('http://127.0.0.1/register'))).rejects.toThrow('Zstandard HTTP content encoding is disabled');
+    const options = send.mock.calls[0][1];
+    expect(options).toMatchObject({ decompress: false, redirect: 'error' });
+    expect(new Headers(options?.headers).get('accept-encoding')).toBe('identity');
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it('refuses plaintext authorization endpoints for public upstreams', async () => {
     const fetchSpy = vi.fn();
     vi.stubGlobal('fetch', fetchSpy);

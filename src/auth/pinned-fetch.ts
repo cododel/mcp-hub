@@ -1,3 +1,4 @@
+import { hasZstdEncoding, ZSTD_DISABLED } from '../http-encoding.js';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -108,6 +109,12 @@ export async function guardedRequest(url: URL, options: GuardedRequestOptions): 
         lookup: pinnedLookup(options.pinnedAddress)
       },
       response => {
+        if (hasZstdEncoding(response.headers['content-encoding'])) {
+          response.destroy();
+          request.destroy();
+          finish(new Error(ZSTD_DISABLED));
+          return;
+        }
         const status = response.statusCode ?? 0;
         // The caller asked for no redirects; a hop would be resolved and
         // connected without going through the address check again.

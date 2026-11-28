@@ -28,6 +28,7 @@ it('uses real MCP discovery and only publishes a tested catalog, with per-server
     }
     return server.server;
   }, { label: 'private-fixture' });
+  upstream.get('/encoded', (_req, res) => res.set('Content-Encoding', 'ZsTd').flushHeaders());
   upstream.all('/mcp', (req, res) => {
     observed.add(String(req.headers.authorization || req.headers['x-api-key'] || 'none'));
     void handleMcpRequest(route, req, res);
@@ -66,6 +67,11 @@ it('uses real MCP discovery and only publishes a tested catalog, with per-server
       auth: 'bearer',
       bearer: 'sample-${KEY}',
     };
+    const endpoint = new URL(input.url);
+    for (const controlPlane of [false, true]) {
+      await expect(network.managedFetch(endpoint, controlPlane)(new URL('/encoded', endpoint)))
+        .rejects.toThrow('Zstandard HTTP content encoding is disabled');
+    }
     const tested = await console.test(input);
     expect(tested.tools.toSorted()).toEqual(['new_tool', 'read', 'write']);
     expect(console.list()).toEqual([]);

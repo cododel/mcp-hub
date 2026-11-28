@@ -378,6 +378,14 @@ describe('the guarded transport', () => {
     expect(seen?.headers['accept-encoding']).toBe('identity');
   });
 
+  it('refuses a Zstandard response at the pinned socket before reading its body', async () => {
+    respond = res => {
+      res.writeHead(200, { 'content-encoding': 'gzip, ZsTd' });
+      res.flushHeaders();
+    };
+    await expect(get('/jwks.json')).rejects.toThrow('Zstandard HTTP content encoding is disabled');
+  });
+
   it('refuses a redirect rather than following it', async () => {
     respond = res => {
       res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data/' });

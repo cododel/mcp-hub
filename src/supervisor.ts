@@ -1,3 +1,4 @@
+import { fetchWithoutZstd } from './http-encoding.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/client/stdio';
 import { AuthorizationServerMismatchError, Client, StreamableHTTPClientTransport, SSEClientTransport, UnauthorizedError } from '@modelcontextprotocol/client';
 import type { Transport, ServerCapabilities, Implementation, Tool, McpSubscription, SubscriptionFilter } from '@modelcontextprotocol/client';
@@ -94,7 +95,7 @@ export function buildRemoteTransport(config: RemoteServerConfig, auth?: Upstream
     return config.transport === 'sse' ? new SSEClientTransport(url, options) : new StreamableHTTPClientTransport(url, options);
   }
   // The headers go on inside the redirect wrapper, so every hop carries them.
-  const send = config.managedEndpoint ? managedFetch(url) : fetch;
+  const send = config.managedEndpoint ? managedFetch(url) : fetchWithoutZstd;
   const fetchWithHeaders = boundedRedirectFetch(url.origin, (input, init) => {
     const merged = new Headers(init?.headers);
     for (const [key, value] of Object.entries(headers)) {

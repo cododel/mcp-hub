@@ -1,3 +1,4 @@
+import { hasZstdEncoding, ZSTD_DISABLED } from '../http-encoding.js';
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -74,6 +75,11 @@ export function managedFetch(upstream: URL, controlPlane = false): typeof fetch 
         lookup: pinnedLookup(address),
         signal: request.signal,
       }, (incoming) => {
+        if (hasZstdEncoding(incoming.headers['content-encoding'])) {
+          incoming.destroy();
+          reject(new Error(ZSTD_DISABLED));
+          return;
+        }
         const status = incoming.statusCode ?? 502;
         if (status < 200 || status > 599 || (controlPlane && status >= 300 && status < 400)) {
           incoming.destroy();

@@ -1,3 +1,4 @@
+import { fetchWithoutZstd } from '../http-encoding.js';
 import { discoverOAuthServerInfo, exchangeAuthorization, refreshAuthorization, startAuthorization } from '@modelcontextprotocol/client';
 import { managedFetch } from '../console/network.js';
 import dns from 'node:dns/promises';
@@ -143,7 +144,7 @@ export class UpstreamAuth {
     }
     const pinned = await resolvePublicAddress(url.hostname, allowPrivate);
     if (!pinned) {
-      const response = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(AS_TIMEOUT_MS) });
+      const response = await fetchWithoutZstd(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(AS_TIMEOUT_MS) });
       return boundedResponse(response, AS_MAX_BYTES);
     }
     return guardedRequest(url, {
@@ -494,7 +495,7 @@ export class UpstreamAuth {
     const upstreamOrigin = new URL(this.identity.serverUrl).origin;
     // Data-plane redirects stay within the upstream's origin, three at most;
     // the control plane refuses them outright in asFetch.
-    const dataPlane = boundedRedirectFetch(upstreamOrigin, this.config.managedEndpoint ? managedFetch(new URL(this.config.url)) : fetch);
+    const dataPlane = boundedRedirectFetch(upstreamOrigin, this.config.managedEndpoint ? managedFetch(new URL(this.config.url)) : fetchWithoutZstd);
     return async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (signal) init = { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal };

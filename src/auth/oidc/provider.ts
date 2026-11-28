@@ -1,6 +1,7 @@
 import type { Configuration, KoaContextWithOIDC } from 'oidc-provider';
 import Provider, { errors, interactionPolicy } from 'oidc-provider';
 
+import { fetchWithoutZstd } from '../../http-encoding.js';
 import type { CimdResolver } from '../cimd.js';
 import { isSafeRedirectUri, redirectUriMatches } from '../redirect-uri.js';
 import { approvalResourceKey } from '../resource.js';
@@ -514,7 +515,7 @@ export function buildOidcProvider(store: AuthStore, options: OidcProviderOptions
      * `safeFetch` refuses non-https, pins the resolved public address so a
      * second DNS answer cannot redirect it inward, and caps the body.
      */
-    ...(options.cimd ? { fetch: options.cimd.safeFetch as Configuration['fetch'] } : {}),
+    fetch: options.cimd?.safeFetch ?? fetchWithoutZstd,
 
     // Defence in depth behind `safeFetch`: two of the three defaults are
     // Infinity, and an unbounded fetch is not something to discover later.

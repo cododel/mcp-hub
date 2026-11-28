@@ -11,11 +11,3 @@ for dockerfile in Dockerfile Dockerfile.docker-proxy; do
     END { exit !(count == 2 && !bad) }
   ' "$dockerfile"
 done
-
-if [[ ${1:-} == --release ]]; then
-  jq -e --arg image "$image" '.approvedImage == $image and (.evidence | type == "string" and length > 0)' \
-    deploy/bun-base.json > /dev/null || {
-      echo 'Bun release blocked: reviewed Zstandard evidence for this exact image is required.' >&2
-      exit 1
-    }
-fi

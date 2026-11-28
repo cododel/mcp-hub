@@ -1,3 +1,4 @@
+import { fetchWithoutZstd } from '../http-encoding.js';
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server';
 import { logSafe } from '../auth/text.js';
 
@@ -127,7 +128,7 @@ function capResponseBody(response: Response, maxBytes: number): Response {
  * that adds headers still adds them on each hop. `maxBytes` is a parameter so
  * tests can exercise the budget without megabytes of fixtures.
  */
-export function boundedRedirectFetch(origin: string, fetchImpl: typeof fetch = fetch, maxBytes: number = MAX_UPSTREAM_RESPONSE_BYTES): typeof fetch {
+export function boundedRedirectFetch(origin: string, fetchImpl: typeof fetch = fetchWithoutZstd, maxBytes: number = MAX_UPSTREAM_RESPONSE_BYTES): typeof fetch {
   return async (input, init) => {
     let url = new URL(input instanceof Request ? input.url : String(input));
     let request: RequestInit = { ...init, redirect: 'manual' };

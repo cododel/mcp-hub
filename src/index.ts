@@ -30,6 +30,7 @@ import { createProtectedResourceRoutes } from './auth/protected-resource.js';
 import { createRegistrationManagementRoutes } from './auth/registration.js';
 import { createUpstreamRoutes } from './upstream/routes.js';
 import { healthHandler } from './health.js';
+import { hasZstdEncoding } from './http-encoding.js';
 import { installFileLogging } from './logfile.js';
 import { canonicalResourceUrl, resourceUrlForRoute } from './auth/resource.js';
 import { ClientRequestGate } from './limits.js';
@@ -256,6 +257,14 @@ export async function createHub(options: HubOptions) {
   }
   app.set('trust proxy', options.trustedProxies ?? false);
   app.disable('x-powered-by');
+  // Body parsers (including the OIDC provider) must never receive a Zstandard request.
+  app.use((req, res, next) => {
+    if (hasZstdEncoding(req.headers['content-encoding'])) {
+      res.sendStatus(415);
+      return;
+    }
+    next();
+  });
 
   /**
    * A TRUSTED_PROXIES list that never matches is worse than an empty one,

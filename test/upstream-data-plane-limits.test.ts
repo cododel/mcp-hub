@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AuthStore } from '../src/auth/store.js';
@@ -105,6 +106,24 @@ const oversizedLengthFetch: typeof fetch = async () =>
 
 describe('boundedRedirectFetch: a byte ceiling on the remote data plane', () => {
   const CAP = 2048;
+
+  it.each([['gzip', gzipSync], ['deflate', deflateSync], ['br', brotliCompressSync]] as const)(
+    'preserves %s and enforces the decoded body limit when the peer ignores identity',
+    async (encoding, compress) => {
+      const text = 'rpc '.repeat(100);
+      const frame = compress(text);
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(frame), {
+        headers: { 'content-encoding': encoding, 'content-length': String(frame.byteLength) }
+      })));
+      const origin = new URL(UPSTREAM).origin;
+      const ok = await boundedRedirectFetch(origin)(UPSTREAM);
+      expect(ok.headers.has('content-encoding')).toBe(false);
+      expect(ok.headers.has('content-length')).toBe(false);
+      await expect(ok.text()).resolves.toBe(text);
+      const capped = await boundedRedirectFetch(origin, undefined, text.length - 1)(UPSTREAM);
+      await expect(capped.text()).rejects.toThrow(/exceeds/);
+    }
+  );
 
   it('delivers a non-SSE body whose length is exactly the cap', async () => {
     const impl: typeof fetch = async () => new Response(chunkStream(bytesOf(CAP)), { status: 200, headers: { 'content-type': 'application/json' } });

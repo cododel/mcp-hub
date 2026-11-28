@@ -75,4 +75,4 @@ Copy the service's Deployments webhook URL into the GitHub Actions repository se
 
 Before switching, record the current image reference and back up `/data` with gateway writes stopped. After switching check the healthcheck, operator login and a permitted MCP call. To roll back, restore the previous image reference and restore the saved volume if the newer version changed state that the previous version cannot read.
 
-Release CI requires reviewed Zstandard evidence for the exact Bun image listed in `deploy/bun-base.json`. Bun 1.4.5 is the migration candidate. Its bundled Zstandard patch has no confirmed equivalence to CVE-2026-124851, so release approval is pending.
+Release CI uses the official Bun image pinned in `deploy/bun-base.json`. For CVE-2026-124851, the gateway rejects Zstandard-encoded incoming HTTP requests and upstream HTTP responses before decompression. Each native container job must verify that behavior against the built gateway before CI publishes the checked artifacts. This mitigation covers HTTP handled by the gateway. A hosted stdio server that makes its own HTTP calls controls its own decoder.

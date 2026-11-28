@@ -1,3 +1,4 @@
+import { fetchWithoutZstd } from '../http-encoding.js';
 import type { OAuthClientInformationFull } from '@modelcontextprotocol/server';
 import { isPrivateAddress, resolvePublicAddress } from './address.js';
 import { guardedRequest } from './pinned-fetch.js';
@@ -249,7 +250,7 @@ export class CimdResolver {
     if (!override && pinned) {
       return guardedRequest(url, { pinnedAddress: pinned, headers, timeoutMs: FETCH_TIMEOUT_MS, maxBytes });
     }
-    const response = await (override ?? fetch)(url, {
+    const response = await (override ?? fetchWithoutZstd)(url, {
       method: 'GET',
       headers,
       redirect: 'error',
