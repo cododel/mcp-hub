@@ -81,6 +81,26 @@ export function earlyRateLimit(windowMs: number, maxPerIp: number, maxTotal: num
   };
 }
 
+/** One authenticated operator shares each action's budget across all sessions. */
+export function operatorActionBudget(maxAttempts: number, windowMs: number) {
+  let attempts = 0;
+  let resetAt = 0;
+  return (res: express.Response): boolean => {
+    const now = Date.now();
+    if (now >= resetAt) {
+      attempts = 0;
+      resetAt = now + windowMs;
+    }
+    if (attempts >= maxAttempts) {
+      res.set('Retry-After', String(Math.ceil((resetAt - now) / 1000)));
+      res.status(429).json({ error: 'Too many attempts. Try later.' });
+      return false;
+    }
+    attempts++;
+    return true;
+  };
+}
+
 const LOGIN_MAX_ATTEMPTS = 10;
 const LOGIN_WINDOW_MS = 15 * 60_000;
 /** A global ceiling as well, so a distributed guess cannot spend the per-address

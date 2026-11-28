@@ -1,5 +1,6 @@
 import express, { type ErrorRequestHandler, Router } from 'express';
 import { fileURLToPath } from 'node:url';
+import { operatorActionBudget } from '../auth/rate-limit.js';
 import type { ConsoleConnections } from './connections.js';
 import type { ConsoleActivity } from './activity.js';
 import type { Supervisor } from '../supervisor.js';
@@ -43,6 +44,7 @@ export function consolePages() {
 /** Mounted behind the operator session and mutation CSRF middleware. */
 export function connectionApi(connections: ConsoleConnections, supervisor: Supervisor, activity: ConsoleActivity, revokeServer: (slug: string) => void) {
   const router = Router();
+  const allowProviderLogin = operatorActionBudget(10, 60_000);
   router.get('/servers', (_req, res) => {
     res.json(
       connections.list().map((server) => ({
@@ -102,6 +104,7 @@ export function connectionApi(connections: ConsoleConnections, supervisor: Super
     res.json({ saved: true });
   });
   router.post('/servers/:slug/provider', (req, res, next) => {
+    if (!allowProviderLogin(res)) return;
     void connections.startLogin(req.params.slug).then((result) => res.json(result)).catch(next);
   });
   return router;

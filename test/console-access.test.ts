@@ -10,6 +10,10 @@ import { OperatorFactors } from '../src/auth/factors.js';
 import { loadOperatorCredentials, saveOperatorCredentials } from '../src/auth/operator-setup.js';
 import { AuthStore } from '../src/auth/store.js';
 import { generateTotpSecret } from '../src/auth/totp.js';
+import { ConsoleActivity } from '../src/console/activity.js';
+import { ConsoleConnections } from '../src/console/connections.js';
+import { connectionApi } from '../src/console/routes.js';
+import { Supervisor } from '../src/supervisor.js';
 import { createConsoleAccess } from '../src/console/access.js';
 import { UnlockRuntime } from '../src/unlock/runtime.js';
 import { totpCode } from './auth-flow.js';
@@ -159,4 +163,48 @@ it('rotates both operator factors on disk, invalidates console sessions and only
     .expect(200);
   expect(bcrypt.compareSync('new-password-for-tests', loadOperatorCredentials(file)!.passwordHash)).toBe(true);
   await client.get('/api/private').set('cookie', signed.cookie).expect(401);
+});
+
+const advance = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+it('shares each action budget across operator sessions and keeps enrollment and provider limits independent', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const { login, app, dir, store, client, saved, file } = fixture();
+  const config = path.join(dir, 'mcp.json');
+  fs.writeFileSync(config, JSON.stringify({ connections: [], mcpServers: {} }));
+  const connections = new ConsoleConnections(config, store, origin);
+  const startLogin = vi.spyOn(connections, 'startLogin').mockResolvedValue({
+    authorizationUrl: 'https://provider.example/authorize', expiresAt: Date.now() + 600_000
+  });
+  app.use('/api', connectionApi(connections, new Supervisor(new Map()), new ConsoleActivity(dir), vi.fn()));
+  const first = await login();
+  advance(30_000);
+  const second = await login();
+  const finish = '/account/totp/finish';
+  const provider = '/servers/alpha/provider';
+  for (const route of [finish, provider]) {
+    await client.post('/api' + route).set('Origin', origin).send({}).expect(401);
+    await client.post('/api' + route).set('Origin', origin).set('cookie', first.cookie).send({}).expect(403);
+  }
+
+  const enroll = (session: typeof first) =>
+    session.post('/account/totp/start').send({ password, code: totpCode(saved.totpSecret) }).expect(200);
+  advance(30_000);
+  await enroll(first);
+  for (let i = 0; i < 5; i++) await first.post(finish).send({ code: 'invalid' }).expect(400);
+  advance(30_000);
+  const enrolled = await enroll(second);
+  await second.post(finish).send({ code: totpCode(enrolled.body.secret) }).expect(429).expect('Retry-After', '270');
+  expect(loadOperatorCredentials(file)?.totpSecret).toBe(saved.totpSecret);
+
+  for (let i = 0; i < 10; i++) await first.post(provider).send({}).expect(200);
+  await second.post('/servers/bravo/provider').send({}).expect(429).expect('Retry-After', '60');
+  expect(startLogin).toHaveBeenCalledTimes(10);
+  advance(60_000);
+  await second.post('/servers/bravo/provider').send({}).expect(200);
+  expect(startLogin).toHaveBeenCalledTimes(11);
+  expect(startLogin).toHaveBeenLastCalledWith('bravo');
+  advance(210_000);
+  await second.post(finish).send({ code: totpCode(enrolled.body.secret) }).expect(200);
+  expect(loadOperatorCredentials(file)?.totpSecret).toBe(enrolled.body.secret);
 });

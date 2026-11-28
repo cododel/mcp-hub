@@ -5,7 +5,7 @@ import type { ErrorRequestHandler, Request, Response } from 'express';
 import type { AuthStore } from '../auth/store.js';
 import type { OperatorFactors } from '../auth/factors.js';
 import { loadOperatorCredentials, saveOperatorCredentials } from '../auth/operator-setup.js';
-import { earlyRateLimit } from '../auth/rate-limit.js';
+import { earlyRateLimit, operatorActionBudget } from '../auth/rate-limit.js';
 import { authSecurityHeaders } from '../auth/headers.js';
 import { csrfToken, SESSION_TTL_MS, verifyCsrfToken } from '../auth/session.js';
 import { generateTotpSecret, otpauthUri, parseTotpSecret, verifyTotp } from '../auth/totp.js';
@@ -34,6 +34,7 @@ interface ConsoleSession {
   enrollment?: { secret: string; expires: number };
 }
 
+const ENROLLMENT_TTL_MS = 5 * 60_000;
 const COOKIE = '__Host-mcp-hub-admin';
 const token = () => randomBytes(32).toString('base64url');
 const error = (res: Response, status: number, message: string) => {
@@ -73,6 +74,7 @@ export function createConsoleAccess(options: ConsoleAccessOptions) {
   const { store, factors, operatorFile, runtime } = options;
   const origin = new URL(options.origin).origin;
   const router = Router();
+  const allowEnrollmentCheck = operatorActionBudget(5, ENROLLMENT_TTL_MS);
   const sessions = new Map<string, ConsoleSession>();
   const cookieOptions = { path: '/', secure: true, httpOnly: true, sameSite: 'lax' as const };
   const sessionId = (header: string | undefined) => {
@@ -181,7 +183,7 @@ export function createConsoleAccess(options: ConsoleAccessOptions) {
   router.post('/account/totp/start', (req, res) => {
     if (!authenticate(req, res)) return;
     const secret = generateTotpSecret();
-    sessions.get(res.locals.consoleSession)!.enrollment = { secret, expires: Date.now() + 300_000 };
+    sessions.get(res.locals.consoleSession)!.enrollment = { secret, expires: Date.now() + ENROLLMENT_TTL_MS };
     res.json({ secret, uri: otpauthUri(secret, new URL(origin).host) });
   });
   router.post('/account/totp/finish', (req, res) => {
@@ -190,6 +192,7 @@ export function createConsoleAccess(options: ConsoleAccessOptions) {
       error(res, 409, 'Start authenticator enrollment again.');
       return;
     }
+    if (!allowEnrollmentCheck(res)) return;
     const step =
       typeof req.body?.code === 'string'
         ? verifyTotp(parseTotpSecret(pending.secret).key!, req.body.code, Date.now())

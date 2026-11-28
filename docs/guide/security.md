@@ -301,6 +301,8 @@ password scoped to one resource.
 | `/consent` | 100 per 15 min | 500 per 15 min |
 | Failed logins | 10 per 15 min | 100 per 15 min |
 | Wrong one-time codes after a correct password | — | none for the first four, then a pause for everyone: 30 s, doubling, at most 1 h |
+| Console TOTP enrollment confirmation | — | 5 code checks per 5 min across operator sessions |
+| Console upstream OAuth start | — | 10 starts per min across operator sessions and servers |
 | MCP traffic | `MCP_REQUESTS_PER_MINUTE` (120), `MCP_MAX_CONCURRENT_REQUESTS` (4) and `MCP_MAX_CONCURRENT_STREAMS` (32) **per OAuth client** | — |
 
 **A caller is an IPv4 address or an IPv6 /64**, not a single IPv6 address. A
@@ -309,7 +311,7 @@ usually holds a /56 or a /48, so counting individual IPv6 addresses would let
 one host spend every budget above once per address. Log lines still carry the
 full address, because that is what fail2ban should ban.
 
-The auth limiters run **before** body parsing, and they reject without
+The public OAuth endpoint limiters run **before** body parsing, and they reject without
 inserting the offending caller into their tables, so a flood of forged
 addresses cannot grow memory. The global counters exist precisely because an
 attacker who rotates `X-Forwarded-For` would otherwise dodge the per-caller
