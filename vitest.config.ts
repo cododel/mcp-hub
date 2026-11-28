@@ -6,10 +6,12 @@ export default defineConfig({
     // `e2e/`, runs nightly against a spawned process and a container, and has
     // its own config — it must never be swept into the gate by vitest's default
     // glob. Its files are named `*.e2e.ts` for the same reason, twice over.
+    pool: 'threads',
     include: ['test/**/*.test.ts'],
     coverage: {
       provider: 'v8',
-      include: ['src/**'],
+      pool: 'threads',
+    include: ['src/**'],
       // admin.ts is a CLI script: it reads process.argv and calls process.exit
       // at the top level, so importing it would run it. What it actually does
       // lives in AuthStore, which is covered directly.

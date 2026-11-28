@@ -40,7 +40,7 @@ services:
 
       # Optional second factor: a code from an authenticator app at every
       # sign-in. Make the secret with
-      #   docker exec -it mcp-hub node /app/dist/admin.js totp init
+      #   docker exec -it mcp-hub bun /app/dist/admin.js totp init
       # and put it into .env next to the password hash.
       # TWO_FACTOR: "totp"
       # TOTP_SECRET: "${TOTP_SECRET}"
@@ -71,7 +71,7 @@ services:
     # child state under /data; transient caches belong in these tmpfs mounts.
     tmpfs:
       - /tmp:size=64m,mode=1777
-      - /home/node/.cache:size=128m,mode=0700,uid=1000,gid=1000
+      - /home/bun/.cache:size=128m,mode=0700,uid=1000,gid=1000
 
     security_opt:
       - no-new-privileges:true
@@ -87,7 +87,7 @@ services:
   # describes: nothing privileged, no host mounts, no other images.
   #
   # docker-proxy:
-  #   image: ghcr.io/ni-c/mcp-hub-docker-proxy:<version>@sha256:<digest>
+  #   image: ghcr.io/cododel/mcp-hub-docker-proxy@sha256:<digest>
   #   container_name: mcp-hub-docker-proxy
   #   restart: unless-stopped
   #   group_add: ["999"]            # `getent group docker`

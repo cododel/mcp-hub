@@ -1,4 +1,4 @@
-#!/usr/bin/env tsx
+#!/usr/bin/env bun
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -6,7 +6,7 @@ import path from 'node:path';
 /**
  * A recording reverse proxy, for capturing what a real client puts on the wire.
  *
- *   npm run e2e:record -- --upstream-port 7690 --port 7691 \
+ *   bun --bun run e2e:record -- --upstream-port 7690 --port 7691 \
  *     --out e2e/transcripts/chatgpt/connector-add.jsonl
  *
  * Point a real client at the proxy, do the thing once by hand, stop it. This is
@@ -19,7 +19,7 @@ import path from 'node:path';
  * break CI on main — which is the *good* outcome, and still one worth not
  * relying on.
  *
- * A capture is raw. Run `npm run e2e:curate` on it before committing: that
+ * A capture is raw. Run `bun --bun run e2e:curate` on it before committing: that
  * replays it twice and keeps only what both runs agreed on, which is the step
  * that makes a golden deterministic instead of merely plausible.
  */
@@ -173,7 +173,7 @@ function main(): void {
     }
     fs.writeFileSync(options.out, text);
     console.error(`record: wrote ${step} step(s) to ${options.out}`);
-    console.error('record: now fill in meta.did, then run `npm run e2e:curate -- --file <that file>`.');
+    console.error('record: now fill in meta.did, then run `bun --bun run e2e:curate -- --file <that file>`.');
     process.exit(0);
   };
 

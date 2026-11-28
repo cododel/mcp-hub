@@ -1,23 +1,25 @@
 # Contributing
 
-Start from the fork’s `main` and follow the repository [workflow](AGENTS.md).
+Start from `main` and follow the repository [workflow](AGENTS.md).
 
 ## Development setup
 
+Use the Bun version in `.bun-version`.
+
 ```sh
 git clone https://github.com/cododel/mcp-hub.git && cd mcp-hub
-npm ci --ignore-scripts
-npm test          # vitest: config, OAuth flow, proxy, hub, hot reload, API tokens
-npm run dev       # tsx; needs EXTERNAL_URL, PASSWORD, CONFIG_PATH, DATA_PATH
+bun install --frozen-lockfile --ignore-scripts
+bun --bun run test          # vitest: config, OAuth flow, proxy, hub, hot reload, API tokens
+bun --bun run dev       # needs EXTERNAL_URL, PASSWORD, CONFIG_PATH, DATA_PATH
 ```
 
 There is a second suite that runs the hub as a real process and as the
-published image. It is not part of `npm test` and does not need to be run
+published image. It is not part of `bun --bun run test` and does not need to be run
 before every push:
 
 ```sh
-npm run build                                    # the spawned tiers execute dist/
-MCPHUB_E2E_TIERS=inproc,process npm run test:e2e
+bun --bun run build                                    # the spawned tiers execute dist/
+MCPHUB_E2E_TIERS=inproc,process bun --bun run test:e2e
 ```
 
 What it is for, and why it is separate, is in [`e2e/README.md`](e2e/README.md).
@@ -30,7 +32,7 @@ A minimal dev environment:
 ```sh
 echo '{"mcpServers":{}}' > /tmp/mcp.json
 EXTERNAL_URL=http://localhost:3000 PASSWORD=dev \
-  CONFIG_PATH=/tmp/mcp.json DATA_PATH=/tmp/mcp-hub-data npm run dev
+  CONFIG_PATH=/tmp/mcp.json DATA_PATH=/tmp/mcp-hub-data bun --bun run dev
 ```
 
 ## Expectations

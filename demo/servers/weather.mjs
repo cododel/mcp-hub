@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * Demo server: a weather service that never talks to a weather service.
  *

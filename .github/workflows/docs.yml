@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      - '.bun-version'
       - 'CHANGELOG.md'
       # The nav version is read from here at build time.
       - 'package.json'
@@ -12,6 +13,7 @@ on:
   pull_request:
     paths:
       - 'docs/**'
+      - '.bun-version'
       - 'CHANGELOG.md'
       - 'package.json'
       - '.github/workflows/docs.yml'
@@ -33,14 +35,12 @@ jobs:
           # VitePress reads the last-modified timestamp of every page from the
           # git history, which a shallow clone does not have.
           fetch-depth: 0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: docs/package-lock.json
-      - run: npm ci --ignore-scripts
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile --ignore-scripts
         working-directory: docs
-      - run: npm run build
+      - run: bun --bun run build
         working-directory: docs
 
       # Every release in CHANGELOG.md must reach the rendered page. VitePress does

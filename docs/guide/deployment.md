@@ -9,7 +9,7 @@ Recommended. Multi-arch images (`linux/amd64`, `linux/arm64`) are published on
 every push to `main` and on every `vX.Y.Z` release tag.
 
 ```sh
-docker pull ghcr.io/ni-c/mcp-hub:0.10.0
+docker pull ghcr.io/cododel/mcp-hub@sha256:<digest>
 ```
 
 | Tag | Points at |
@@ -21,7 +21,7 @@ docker pull ghcr.io/ni-c/mcp-hub:0.10.0
 
 Use a version tag, not `latest`, so updates happen when you decide. For a truly
 immutable deployment, record the resolved digest from `docker image inspect`
-and pin `ghcr.io/ni-c/mcp-hub:0.10.0@sha256:…`.
+and pin `ghcr.io/cododel/mcp-hub@sha256:<digest>`.
 
 Update with `docker compose pull && docker compose up -d`.
 
@@ -34,22 +34,19 @@ mkdir -p config && cp mcp.json.example config/mcp.json   # adjust
 docker compose up -d --build
 ```
 
-## Option C — npm, without a container
+## Option C — Bun, without a container
+
+Use the runtime version in `.bun-version` from a checkout of this repository.
 
 ```sh
+bun install --frozen-lockfile --ignore-scripts
+bun --bun run build
 CONFIG_PATH=./mcp.json DATA_PATH=./data PASSWORD_HASH='…' \
   EXTERNAL_URL='https://mcp.example.net' \
-  npx @ni-c/mcp-hub
+  bun dist/index.js
 ```
 
-The package is [`@ni-c/mcp-hub`](https://www.npmjs.com/package/@ni-c/mcp-hub)
-— the unscoped npm name belongs to an unrelated project — and provides the
-`mcp-hub` and `mcp-hub-admin` binaries. Outside a container the port defaults
-to `3000`.
-
-This is useful for development and for hosts where you cannot run Docker, but
-it gives up the isolation, read-only root filesystem and resource limits that
-[SECURITY.md](/guide/security#deployment-checklist) assumes.
+Outside a container the port defaults to `3000`.
 
 ## Docker Compose
 
@@ -60,7 +57,7 @@ The parts that matter:
 ```yaml
 services:
   mcp-hub:
-    image: ghcr.io/ni-c/mcp-hub:0.10.0   # pin a digest in production
+    image: ghcr.io/cododel/mcp-hub@sha256:<digest>   # pin a digest in production
     container_name: mcp-hub
     restart: unless-stopped
 
@@ -175,32 +172,18 @@ in the global options so client-supplied values are discarded, then set
 
 ## Custom image {#custom-image}
 
-The published image contains Node, `npx`, `uv`/`uvx`, Python 3 and `git`, but
-no MCP servers. Install the ones you need at exact versions in your own layer:
+The image includes Bun, `uv`/`uvx`, Python 3 and Git. To run a Bun-compatible stdio MCP in the gateway container, install the reviewed, pinned package at image build time. For a package that requires a different runtime, run it in a separate container and connect to it over private Streamable HTTP.
 
 ```dockerfile
-FROM ghcr.io/ni-c/mcp-hub:0.10.0   # pin @sha256:<digest> in production
+FROM ghcr.io/cododel/mcp-hub@sha256:<digest>
 USER root
-RUN npm install -g paperless-mcp@1.2.3 \
- && uv tool install --python 3.12 some-python-mcp==0.4.1
-USER node
+WORKDIR /opt/servers
+RUN bun add --exact paperless-mcp@1.2.3
+WORKDIR /app
+USER 1000:1000
 ```
 
-Then reference the installed binaries directly in `mcp.json` — `"command":
-"paperless-mcp"`, not `"npx"`.
-
-Three things to watch:
-
-- **`USER root` … `USER node`.** Global installs need root; the final image
-  must not run as root.
-- **Where `uv` puts tools.** `/root/.local` is mode 0700 and unreadable for uid
-  1000. Set `UV_TOOL_DIR=/opt/uv-tools` and `UV_TOOL_BIN_DIR=/usr/local/bin`,
-  and make the result world-readable.
-- **Layer order.** Put the rarest-changing installs first; a `COPY` early in
-  the file invalidates every layer below it on each rebuild.
-
-Private packages that are not on a registry can be vendored as a tarball and
-installed with `npm install -g ./package-1.0.0.tgz`.
+Use `bun --bun /opt/servers/node_modules/.bin/paperless-mcp` as the stdio command, after verifying the package on Bun. For a Python MCP, install the pinned tool with `uv tool install` and set `UV_TOOL_DIR` and `UV_TOOL_BIN_DIR` to directories readable by UID 1000.
 
 ## Monitoring
 
@@ -320,11 +303,11 @@ before it reads or writes, so the hub does not need to be stopped and a change
 is visible to it on the next request:
 
 ```sh
-docker exec mcp-hub node /app/dist/admin.js clients list
-docker exec mcp-hub node /app/dist/admin.js clients revoke CLIENT_ID
-docker exec mcp-hub node /app/dist/admin.js clients delete CLIENT_ID
-docker exec mcp-hub node /app/dist/admin.js clients prune --dry-run
-docker exec mcp-hub node /app/dist/admin.js clients add --name "Legacy app" --redirect-uri https://app.example/cb
+docker exec mcp-hub bun /app/dist/admin.js clients list
+docker exec mcp-hub bun /app/dist/admin.js clients revoke CLIENT_ID
+docker exec mcp-hub bun /app/dist/admin.js clients delete CLIENT_ID
+docker exec mcp-hub bun /app/dist/admin.js clients prune --dry-run
+docker exec mcp-hub bun /app/dist/admin.js clients add --name "Legacy app" --redirect-uri https://app.example/cb
 ```
 
 `revoke` removes the approval and every refresh token, and rejects
@@ -342,8 +325,8 @@ that uses the `authorization_code` grant needs one browser visit before it can
 connect. Until then it sits in `unauthorized` and says so in `/health`:
 
 ```sh
-docker exec mcp-hub node /app/dist/admin.js upstream list
-docker exec mcp-hub node /app/dist/admin.js upstream login some-saas
+docker exec mcp-hub bun /app/dist/admin.js upstream list
+docker exec mcp-hub bun /app/dist/admin.js upstream login some-saas
 ```
 
 `login` prints a URL. Open it in a browser **that is signed in to this hub** —
@@ -355,7 +338,7 @@ the callback requires both a signed, single-use `state` and a valid hub session
 `upstream` commands read `CONFIG_PATH` as well as `DATA_PATH`, so run them
 inside the hub container where both are already set.
 
-Installed from npm, the same commands are `mcp-hub-admin clients list`,
+When the CLI executables are on PATH, the same commands are `mcp-hub-admin clients list`,
 `mcp-hub-admin upstream login <server>` and so on, with `DATA_PATH` — and, for
 `upstream`, `CONFIG_PATH` — pointing at the same files the hub uses.
 
@@ -365,9 +348,9 @@ The same CLI mints, lists and revokes the long-lived tokens used by
 [API clients that cannot do OAuth](/guide/client-compatibility#camp-2-api-clients-use-an-api-token):
 
 ```sh
-docker exec mcp-hub node /app/dist/admin.js tokens create --resource hub --days 90 --label "openai"
-docker exec mcp-hub node /app/dist/admin.js tokens list
-docker exec mcp-hub node /app/dist/admin.js tokens revoke TOKEN_ID
+docker exec mcp-hub bun /app/dist/admin.js tokens create --resource hub --days 90 --label "openai"
+docker exec mcp-hub bun /app/dist/admin.js tokens list
+docker exec mcp-hub bun /app/dist/admin.js tokens revoke TOKEN_ID
 ```
 
 `tokens create` needs `EXTERNAL_URL` in the environment (compose provides it)

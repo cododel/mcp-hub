@@ -20,53 +20,26 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        node-version: [24, 26]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          node-version: ${{ matrix.node-version }}
-          cache: npm
-      - run: npm ci --ignore-scripts
-      # Once, not per matrix entry: the linter parses the source itself and
-      # cannot see a difference between Node versions.
-      - run: npm run lint
-        if: matrix.node-version == 24
-      - run: npm run build
-      # The end-to-end tree is type-checked here even though the suite itself
-      # runs elsewhere: it costs seconds, and a dependency bump that removes a
-      # type the harness imports (vitest 5 dropped `vitest/reporters`) would
-      # otherwise be found by the nightly, days after the pull request was
-      # green. Once: the check is independent of the Node version.
-      - run: npm run typecheck:e2e
-        if: matrix.node-version == 24
-      # The unit tree was never type-checked at all: vitest transpiles, so a
-      # changed function head in src/ fell over at run time in the test that
-      # called it, and a test that read a field the type does not have was fine
-      # with everybody. Same shape as the e2e check, once per matrix.
-      - run: npm run typecheck:test
-        if: matrix.node-version == 24
-      - run: npm test
-        if: matrix.node-version != 24
-      - run: npm run test:coverage
-        if: matrix.node-version == 24
-      # The diagram is rendered into four copies from one source; fail if any of
-      # them was edited by hand. Only the PNG's dimensions are checked, not its
-      # bytes — fonts rasterise differently here than on a workstation.
-      - run: npm run assets:check
-        if: matrix.node-version == 24
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: |
+          bun --bun run lint
+          bun --bun run build
+          bun --bun run typecheck:test
+          bun --bun run typecheck:e2e
+          bun --bun run assets:check
+          bun --bun run test:coverage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.node-version == 24
+        if: always()
         with:
           name: coverage
           path: coverage/
 
-  # What a pull request *changes* in the dependency tree, against the advisory
-  # database — npm audit below sees the tree as it is and cannot tell a bump
-  # that introduced a vulnerable release from one that has always been there.
   dependency-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -79,23 +52,20 @@ jobs:
           fail-on-severity: high
 
   audit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          node-version: 24
-          cache: npm
-      # `--ignore-scripts`: an audit has no business running install hooks.
-      - run: npm ci --ignore-scripts
-      # Audit build-time dependencies as well as the runtime tree.
-      - run: npm audit --audit-level=high
-
-      # The note above the pin claims it is on the active LTS major; this is
-      # what makes that claim checkable. Asserts that both Dockerfiles sit on
-      # the same image, that the major tag is still the LTS tag, and that the
-      # pinned digest really is an image of that major.
-      - run: .github/scripts/check-base-image-pin.sh Dockerfile Dockerfile.docker-proxy
+          bun-version-file: .bun-version
+      - run: bash .github/scripts/check-base-image-pin.sh
+      - run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun audit --audit-level=high
+      - working-directory: docs
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun audit --audit-level=high
 
   codeql:
     runs-on: ubuntu-latest
@@ -123,183 +93,104 @@ jobs:
           scanners: secret
           exit-code: "1"
 
-  container-scan:
-    needs: test
-    runs-on: ubuntu-latest
-    # A container CVE used to be visible only as a red job: Trivy fails the build
-    # and uploads nothing, so nothing reaches the Security tab or the API, and a
-    # finding existed only for as long as someone was reading CI logs. The scan
-    # now also reports its results as code scanning alerts — which close
-    # themselves again once a later scan no longer sees them.
-    #
-    # secret-scan deliberately stays a pure gate: publishing the location of a
-    # leaked credential as an alert is the opposite of containing it, and GitHub's
-    # own secret scanning covers that ground.
-    permissions:
-      # A job-level block replaces the workflow default, so contents is repeated.
-      contents: read
-      security-events: write
-    strategy:
-      matrix:
-        include:
-          - platform: linux/amd64
-            tag: amd64
-          - platform: linux/arm64
-            tag: arm64
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # The apt layers of both Dockerfiles are keyed on this date, so they expire
-      # once a day instead of never. Without it the pinned base digest and the
-      # constant apt command make the layer permanently cacheable, and a Debian
-      # security fix can never enter an image — the state this job reported for
-      # libexpat1 and again for libssh2, each time a real CVE in a published
-      # image rather than a scanner artifact. One step for the whole job so the
-      # image that is scanned and the image that is published agree.
-      - id: epoch
-        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          load: true
-          platforms: ${{ matrix.platform }}
-          tags: mcp-hub:audit-${{ matrix.tag }}
-          build-args: APT_SECURITY_EPOCH=${{ steps.epoch.outputs.day }}
-          cache-from: type=gha,scope=scan-${{ matrix.tag }}
-          cache-to: type=gha,mode=max,scope=scan-${{ matrix.tag }}
-      # Report first, gate second. The report step never fails, so the SARIF is
-      # uploaded before the gate can turn the job red — no `if: always()` needed,
-      # which would try to upload a file a crashed scan never wrote.
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          # The action's default Trivy (v0.65.0) was withdrawn upstream; its
-          # assets 404 and the installer dies. Pin a release that exists.
-          version: v0.73.0
-          image-ref: mcp-hub:audit-${{ matrix.tag }}
-          format: sarif
-          output: trivy-mcp-hub-${{ matrix.tag }}.sarif
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          # Without this the SARIF ignores `severity` and reports every level,
-          # so the Security tab would fill with LOW noise the gate never blocks on.
-          limit-severities-for-sarif: true
-
-      # Skipped while the repository is private — code scanning needs GitHub
-      # Advanced Security, which the Free plan does not include, and the upload
-      # would fail with "Resource not accessible by integration". Same gate as the
-      # codeql job. Fork pull requests are excluded for a different reason: their
-      # token is read-only whatever this permissions block says.
-      - uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
-        # Every continuation line sits at the same indentation on purpose: a folded
-        # scalar keeps the newline of a *more* indented line, and the expression
-        # parser then rejects the workflow without naming a line.
-        if: >-
-          ${{ !github.event.repository.private &&
-          (github.event_name != 'pull_request' ||
-          github.event.pull_request.head.repo.full_name == github.repository) }}
-        with:
-          sarif_file: trivy-mcp-hub-${{ matrix.tag }}.sarif
-          # One category per image and per matrix leg — four in this repository.
-          # Two uploads sharing a category replace each other, and one image or
-          # one architecture would vanish silently.
-          category: trivy-mcp-hub-${{ matrix.tag }}
-
-      # The gate, unchanged in behaviour. It runs a second time rather than adding
-      # exit-code to the step above, because SARIF is not readable output: a red
-      # job would otherwise name no CVE in its log at all. Trivy and its database
-      # are already on disk here, so this costs seconds.
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          version: v0.73.0
-          image-ref: mcp-hub:audit-${{ matrix.tag }}
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-          skip-setup-trivy: true
-      # The docker proxy is built and scanned in this same job rather than as
-      # another matrix dimension: the matrix decides the job names, and those
-      # names are the required status checks on main. Splitting them would
-      # leave every pull request waiting for a check that no longer exists.
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: Dockerfile.docker-proxy
-          load: true
-          platforms: ${{ matrix.platform }}
-          tags: mcp-hub-docker-proxy:audit-${{ matrix.tag }}
-          build-args: APT_SECURITY_EPOCH=${{ steps.epoch.outputs.day }}
-          cache-from: type=gha,scope=scan-proxy-${{ matrix.tag }}
-          cache-to: type=gha,mode=max,scope=scan-proxy-${{ matrix.tag }}
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          version: v0.73.0
-          image-ref: mcp-hub-docker-proxy:audit-${{ matrix.tag }}
-          format: sarif
-          output: trivy-mcp-hub-docker-proxy-${{ matrix.tag }}.sarif
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          limit-severities-for-sarif: true
-          skip-setup-trivy: true
-
-      - uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
-        if: >-
-          ${{ !github.event.repository.private &&
-          (github.event_name != 'pull_request' ||
-          github.event.pull_request.head.repo.full_name == github.repository) }}
-        with:
-          sarif_file: trivy-mcp-hub-docker-proxy-${{ matrix.tag }}.sarif
-          category: trivy-mcp-hub-docker-proxy-${{ matrix.tag }}
-
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          version: v0.73.0
-          image-ref: mcp-hub-docker-proxy:audit-${{ matrix.tag }}
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-          skip-setup-trivy: true
-
-
   e2e:
     uses: ./.github/workflows/e2e.yml
 
+  containers:
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    env:
+      ARCH: ${{ matrix.arch }}
+      LOCAL_REGISTRY: localhost:5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - run: bun install --frozen-lockfile --ignore-scripts && bun --bun run build
+      - name: Install OCI transport and start isolated registry
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          docker run --rm -d -p 127.0.0.1:5000:5000 --name mcp-ci-registry registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
+      - name: Build and import images without changing digests
+        run: bash .github/scripts/build-oci.sh
+      - name: Scan gateway image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.73.0
+          image-ref: localhost:5000/mcp-hub:checked
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Scan Docker proxy image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.73.0
+          image-ref: localhost:5000/mcp-hub-docker-proxy:checked
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Start the checked proxy and verify its Unix-socket healthcheck
+        run: |
+          mkdir -p ci-proxy
+          printf '%s\n' '{"mcpServers":{}}' > ci-proxy/mcp.json
+          docker run --rm -d --name mcp-ci-proxy \
+            --group-add "$(stat -c %g /var/run/docker.sock)" \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD/ci-proxy:/config:ro" localhost:5000/mcp-hub-docker-proxy:checked
+          trap 'docker stop mcp-ci-proxy >/dev/null 2>&1 || true' EXIT
+          for attempt in {1..30}; do
+            if [[ $(docker inspect --format '{{.State.Health.Status}}' mcp-ci-proxy) == healthy ]]; then exit 0; fi
+            sleep 2
+          done
+          docker logs mcp-ci-proxy
+          exit 1
+      - name: Docker E2E against the checked image
+        env:
+          MCPHUB_E2E_TIERS: docker
+          MCPHUB_EXPECT_DOCKER: "1"
+          MCPHUB_E2E_IMAGE: localhost:5000/mcp-hub:checked
+        run: |
+          bun --bun run test:e2e -- --reporter=default --reporter=junit --outputFile=junit-docker.xml
+          test -s junit-docker.xml
+          ! grep -q 'tests="0"' junit-docker.xml
+          test -z "$(git status --porcelain e2e/transcripts/)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checked-images-${{ matrix.arch }}
+          path: artifacts/
+          if-no-files-found: error
+
   publish:
-    needs: [test, audit, codeql, secret-scan, container-scan, e2e]
-    if: github.repository == 'cododel/mcp-hub' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
+    needs: [test, audit, codeql, secret-scan, e2e, containers]
+    if: github.repository == 'cododel/mcp-hub' && !github.event.repository.fork && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Require reviewed Zstandard evidence for the pinned Bun image
+        run: bash .github/scripts/check-base-image-pin.sh --release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: checked-images-*
+          path: artifacts
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - id: epoch
-        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish gateway image
-        id: image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          push: true
-          platforms: linux/amd64,linux/arm64
-          tags: ghcr.io/cododel/mcp-hub:sha-${{ github.sha }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/cododel/mcp-hub
-            org.opencontainers.image.revision=${{ github.sha }}
-          build-args: APT_SECURITY_EPOCH=${{ steps.epoch.outputs.day }}
-          sbom: true
-          provenance: mode=max
-          cache-from: type=gha,scope=gateway
-          cache-to: type=gha,scope=gateway,mode=max
-      - name: Record image digest
-        env:
-          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
-        run: |
-          printf 'Gateway image: `ghcr.io/cododel/mcp-hub@%s`\n' "$IMAGE_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      - run: sudo apt-get update && sudo apt-get install -y skopeo
+      - run: bash .github/scripts/publish-oci.sh

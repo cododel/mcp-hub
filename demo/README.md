@@ -28,7 +28,7 @@ away — the backlog is the same for everyone, on purpose.
 Start it, leave it running, and open the pre-filled link:
 
 ```sh
-npx @modelcontextprotocol/inspector
+bunx @modelcontextprotocol/inspector
 ```
 
 <http://localhost:6274/?transport=http&serverUrl=http://localhost:7690/hub>
@@ -48,7 +48,7 @@ Then authorize, either way:
 ## Connect MCPJam
 
 ```sh
-npx @mcpjam/inspector@latest
+bunx @mcpjam/inspector@latest
 ```
 
 Add a server, choose connection type **HTTP**, and enter

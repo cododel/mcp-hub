@@ -93,7 +93,7 @@ docker run -d --name mcp-hub \
   -e PAPERLESS_API_TOKEN="…" \
   -v "$PWD/config:/config:ro" \
   -v "$PWD/data:/data" \
-  ghcr.io/ni-c/mcp-hub:0.10.0
+  ghcr.io/cododel/mcp-hub@sha256:<digest>
 ```
 
 Two of those matter more than the rest:

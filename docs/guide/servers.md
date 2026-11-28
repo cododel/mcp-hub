@@ -42,8 +42,8 @@ Every entry is the one you already have in Claude Code, dropped into the hub's
 {
   "mcpServers": {
     "wikijs": {
-      "command": "npx",
-      "args": ["-y", "@ni-c/wikijs-mcp"],
+      "command": "bun",
+      "args": ["/opt/servers/wikijs-mcp/index.js"],
       "env": {
         "WIKIJS_URL": "https://wiki.example.com",
         "WIKIJS_TOKEN": "…"

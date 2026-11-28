@@ -12,6 +12,12 @@ Self-hosted OAuth gateway for HTTP MCP servers, with a web console and per-tool 
 
 The production Compose file mounts persistent state at `/data`. Keep the same volume across deployments and include it in backups.
 
+## Runtime and upgrades
+
+The gateway and Docker proxy run on Bun. A managed HTTP MCP keeps its connection settings, OAuth state and operator credentials in the existing `/data` volume. MCPs that require another runtime can run in their own containers and connect over private Streamable HTTP.
+
+For a file-configured stdio MCP, review its `command` before deploying the Bun image. Update commands such as `node path/to/server.js` to `bun path/to/server.js` after verifying compatibility, or move the MCP to a separate container.
+
 ## Development
 
 See [Contributing](CONTRIBUTING.md) for local checks and [Security](SECURITY.md) for the trust model.

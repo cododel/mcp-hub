@@ -180,8 +180,8 @@ local process — can use the hub without HTTPS, a reverse proxy or OAuth:
 {
   "mcpServers": {
     "hub": {
-      "command": "npx",
-      "args": ["-y", "@ni-c/mcp-hub", "--stdio"],
+      "command": "bun",
+      "args": ["/opt/mcp-hub/dist/index.js", "--stdio"],
       "env": { "CONFIG_PATH": "/home/you/.config/mcp-hub/mcp.json" }
     }
   }

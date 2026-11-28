@@ -1,9 +1,9 @@
 /**
- * Preloaded into a spawned hub (NODE_OPTIONS=--require) to wedge its event loop
- * before it can answer anything — the one failure the readiness probe cannot
- * explain from the log, and what the stack capture in gateway.ts is for.
+ * Preloaded into a spawned hub (bun --preload) to wedge its event loop
+ * before it can answer the readiness probe.
  */
 setTimeout(function blockTheEventLoop() {
+  console.error('Blocking the event loop in the test fixture');
   const end = Date.now() + 60_000;
   while (Date.now() < end) {
     // Busy on purpose: nothing else may run.

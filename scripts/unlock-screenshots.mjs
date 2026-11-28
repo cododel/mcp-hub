@@ -1,4 +1,4 @@
-// Renders the unlock page in both colour schemes for the docs: npm run build && npm run assets:unlock
+// Renders the unlock page in both colour schemes for the docs: bun --bun run build && bun --bun run assets:unlock
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

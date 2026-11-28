@@ -162,7 +162,7 @@ filesystem mounted, not one built from another image.
 ```yaml
 services:
   docker-proxy:
-    image: ghcr.io/ni-c/mcp-hub-docker-proxy:0.7.0   # pin a digest in production
+    image: ghcr.io/cododel/mcp-hub-docker-proxy@sha256:<digest>   # pin a digest in production
     container_name: mcp-hub-docker-proxy
     restart: unless-stopped
     # Access to the socket comes from the group, not from running as root.
@@ -177,7 +177,7 @@ services:
       - "proxy-sock:/run/proxy"
 
   mcp-hub:
-    image: ghcr.io/ni-c/mcp-hub:0.10.0   # pin a digest in production
+    image: ghcr.io/cododel/mcp-hub@sha256:<digest>   # pin a digest in production
     depends_on: [docker-proxy]
     environment:
       DOCKER_HOST: "unix:///run/proxy/docker.sock"

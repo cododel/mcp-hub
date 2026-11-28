@@ -26,8 +26,8 @@ import { expectSubset, WireClient, type WireResponse } from './wire.js';
  *      and a value that changed — and makes key order irrelevant by
  *      construction.
  *
- * A transcript is never hand-edited. Re-capture it (`npm run e2e:record`) or
- * re-derive it (`npm run e2e:curate`); a hand-patched golden degrades into
+ * A transcript is never hand-edited. Re-capture it (`bun --bun run e2e:record`) or
+ * re-derive it (`bun --bun run e2e:curate`); a hand-patched golden degrades into
  * "what the hub does today", which is the opposite of what it is for.
  */
 

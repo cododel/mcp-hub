@@ -14,6 +14,7 @@
     "claude"
   ],
   "type": "module",
+  "packageManager": "bun@1.4.5",
   "license": "MIT",
   "author": "Willi Thiel <github@willithiel.net>",
   "repository": {
@@ -23,7 +24,7 @@
   "homepage": "https://github.com/cododel/mcp-hub",
   "funding": "https://github.com/sponsors/ni-c",
   "engines": {
-    "node": ">=24"
+    "bun": "1.4.5"
   },
   "main": "dist/index.js",
   "bin": {
@@ -40,8 +41,8 @@
   ],
   "scripts": {
     "build": "tsc",
-    "start": "node dist/index.js",
-    "dev": "tsx src/index.ts",
+    "start": "bun dist/index.js",
+    "dev": "bun src/index.ts",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
@@ -49,11 +50,11 @@
     "test:e2e:watch": "vitest --config vitest.e2e.config.ts",
     "typecheck:e2e": "tsc -p tsconfig.e2e.json",
     "typecheck:test": "tsc -p tsconfig.test.json",
-    "e2e:record": "tsx e2e/tools/record.ts",
-    "e2e:curate": "tsx e2e/tools/curate.ts",
+    "e2e:record": "bun e2e/tools/record.ts",
+    "e2e:curate": "bun e2e/tools/curate.ts",
     "assets": "svg-asset-set",
     "assets:check": "svg-asset-set --check",
-    "assets:unlock": "node scripts/unlock-screenshots.mjs",
+    "assets:unlock": "bun scripts/unlock-screenshots.mjs",
     "lint": "oxlint --deny-warnings"
   },
   "dependencies": {

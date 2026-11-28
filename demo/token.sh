@@ -21,11 +21,11 @@ fi
 # dropping stderr leaves exactly the token — which is what makes
 # `TOKEN=$(./token.sh)` work.
 mint() {
-  token=$(docker compose exec -T mcp-hub node dist/admin.js tokens create \
+  token=$(docker compose exec -T mcp-hub bun dist/admin.js tokens create \
     --resource "$1" --days 30 --label "demo-$1" 2>/dev/null)
   if [ -z "$token" ]; then
     echo "Minting a token for \"$1\" failed. For the reason, run it without this script:" >&2
-    echo "  docker compose exec -T mcp-hub node dist/admin.js tokens create --resource $1" >&2
+    echo "  docker compose exec -T mcp-hub bun dist/admin.js tokens create --resource $1" >&2
     exit 1
   fi
   printf '%s\n' "$token"

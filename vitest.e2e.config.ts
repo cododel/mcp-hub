@@ -21,7 +21,7 @@ export default defineConfig({
     // is muted within a month. Everything that waits does so through
     // `waitFor(predicate, deadline)`; nothing sleeps a fixed amount.
     retry: 0,
-    pool: 'forks',
+    pool: 'threads',
     // Each file starts its own hub, its own children and — at the docker tier —
     // its own compose project. Four at once is what a CI runner takes before
     // the spawns start competing for CPU and the timing assertions get noisy.

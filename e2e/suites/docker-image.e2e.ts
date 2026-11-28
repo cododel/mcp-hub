@@ -14,7 +14,7 @@ import { WireClient } from '../harness/wire.js';
  * The artefact that ships, running the way the README says to run it.
  *
  * Everything below is true of the image and of nothing else. A process started
- * with `node dist/index.js` runs as whoever ran it, on a writable filesystem,
+ * with `bun dist/index.js` runs as whoever ran it, on a writable filesystem,
  * with no healthcheck and no init — so uid 1000, `read_only: true`, the
  * `HEALTHCHECK` command and tini reaping simply cannot be wrong at the other
  * tiers, and are exactly the things that break a deployment.
@@ -61,7 +61,7 @@ describe.runIf(RUNS_HERE)('the image', () => {
     const pid1 = await docker(['run', '--rm', '--entrypoint', 'ps', IMAGE, '-p', '1', '-o', 'comm=']).catch(() => '');
     // `ps` may not exist in a slim image; the label is the fallback assertion,
     // and the Dockerfile pins tini explicitly either way.
-    if (pid1.trim()) expect(pid1).toMatch(/tini|node/);
+    if (pid1.trim()) expect(pid1).toMatch(/tini|bun/);
   });
 
   it('carries a healthcheck that actually passes', async () => {
@@ -144,7 +144,7 @@ describe.runIf(RUNS_HERE)('the demo everyone is invited to run', () => {
   });
 
   it('mints a working token the way token.sh mints one', async () => {
-    // `demo/token.sh` runs `docker compose exec -T mcp-hub node dist/admin.js
+    // `demo/token.sh` runs `docker compose exec -T mcp-hub bun dist/admin.js
     // tokens create` and takes stdout verbatim. That split — token on stdout,
     // metadata on stderr — is what makes `TOKEN=$(./token.sh)` work, and it has
     // never been under test.

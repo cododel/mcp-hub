@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:https';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -100,7 +102,10 @@ it('configures the operator once, then opens OAuth and preserves credentials acr
   const pem = fs.readFileSync('test/fixtures/loopback-test-tls.pem');
   const server = createServer({ key: pem, cert: pem }, restarted.app);
   try {
-    const agent = request.agent(server).ca(pem);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const agent = request.agent(`https://127.0.0.1:${port}`).ca(pem);
     const registration = await agent.post('/register')
       .send({ client_name: 'setup test', redirect_uris: [redirectUri], token_endpoint_auth_method: 'none', response_types: ['code'] })
       .expect(201);
@@ -144,7 +149,7 @@ it('recovers the owner through the host CLI, preserving client grants and reopen
   store.saveApproval('known-client', 'https://client.example/cb', 'Client', [origin + '/mcp/one']);
   const previousScope = store.operatorSessionScope('totp');
   const recover = (...args: string[]) => spawnSync(process.execPath,
-    ['--import', 'tsx', 'src/admin.ts', 'operator', 'recover', ...args], { env: { ...process.env, DATA_PATH: data } });
+    ['src/admin.ts', 'operator', 'recover', ...args], { env: { ...process.env, DATA_PATH: data } });
   expect(recover().status).toBe(2);
   expect(fs.existsSync(file)).toBe(true);
   expect(recover('--confirm').status).toBe(0);

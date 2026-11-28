@@ -37,7 +37,7 @@ function tmpStoreDir(): string {
  *  below. */
 function runAdminCli(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number | null; stdout: Buffer; stderr: Buffer }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--import', 'tsx', path.resolve('src/admin.ts'), ...args], {
+    const child = spawn(process.execPath, [path.resolve('src/admin.ts'), ...args], {
       cwd: path.resolve('.'),
       env: { ...process.env, ...env }
     });

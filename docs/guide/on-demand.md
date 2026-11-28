@@ -58,9 +58,9 @@ fields and one environment variable tune it:
 ```json
 {
   "mcpServers": {
-    "paperless":  { "command": "npx", "args": ["-y", "paperless-mcp"] },
-    "search":     { "command": "npx", "args": ["-y", "search-mcp"], "idleMinutes": 15 },
-    "workhorse":  { "command": "npx", "args": ["-y", "busy-mcp"], "keepAlive": true }
+    "paperless":  { "command": "bun", "args": ["/opt/servers/paperless-mcp/index.js"] },
+    "search":     { "command": "bun", "args": ["/opt/servers/search-mcp/index.js"], "idleMinutes": 15 },
+    "workhorse":  { "command": "bun", "args": ["/opt/servers/busy-mcp/index.js"], "keepAlive": true }
   }
 }
 ```

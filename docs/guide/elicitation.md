@@ -119,7 +119,7 @@ Per server, in `mcp.json`:
 ```json
 {
   "mcpServers": {
-    "imap": { "command": "npx", "args": ["-y", "@ni-c/imap-mcp"], "passthrough": "off" }
+    "imap": { "command": "bun", "args": ["/opt/servers/imap-mcp/index.js"], "passthrough": "off" }
   }
 }
 ```

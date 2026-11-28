@@ -230,7 +230,11 @@ describe('a sandboxed server through the proxy', () => {
   });
 
   it('rejects an oversized body instead of buffering it', async () => {
-    const huge = `{"Image":"${'x'.repeat(2 * 1024 * 1024)}"}`;
+    // Cross the boundary on the last byte so the proxy's intentional early
+    // close cannot race a still-pending write of the rest of the request.
+    const overLimit = 1024 * 1024 + 1;
+    const overhead = Buffer.byteLength(JSON.stringify({ Image: '' }));
+    const huge = { Image: 'x'.repeat(overLimit - overhead) };
     const response = await rawRequest('POST', '/v1.44/containers/create?name=mcp-sandbox-everything', huge);
     expect(response.status).toBe(413);
   });

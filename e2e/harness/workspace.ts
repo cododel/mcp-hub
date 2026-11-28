@@ -81,14 +81,14 @@ export const DIST_DOCKER_PROXY = path.join(REPO_ROOT, 'dist', 'docker-proxy', 'i
  */
 export function assertBuildIsFresh(): void {
   if (!fs.existsSync(DIST_ENTRY)) {
-    throw new Error(`mcp-hub e2e: ${DIST_ENTRY} does not exist. Run npm run build.`);
+    throw new Error(`mcp-hub e2e: ${DIST_ENTRY} does not exist. Run bun --bun run build.`);
   }
   const built = fs.statSync(DIST_ENTRY).mtimeMs;
   const newest = newestMtime(path.join(REPO_ROOT, 'src'));
   if (newest > built) {
     throw new Error(
       `mcp-hub e2e: dist/ is older than src/ (${new Date(newest).toISOString()} > ` +
-        `${new Date(built).toISOString()}). Run npm run build — the spawned and ` +
+        `${new Date(built).toISOString()}). Run bun --bun run build — the spawned and ` +
         'containerised tiers execute dist/, so a stale build tests the old code ' +
         'while showing you the new source.'
     );

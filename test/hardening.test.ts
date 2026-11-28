@@ -829,7 +829,7 @@ const runWriter = (dir: string, mode: 'create' | 'revoke', prefix: string) =>
       if (mode === 'revoke') store.revokeApiToken('doomed');
       else for (let i = 0; i < 50; i++) store.saveApiToken(prefix + i, { label: prefix, resource: 'https://hub.test/hub', createdAt: now, expiresAt: now + 3600 });
     `;
-    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', source, dir, mode, prefix], {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', source, dir, mode, prefix], {
       cwd: path.resolve('.'),
       stdio: ['ignore', 'ignore', 'pipe']
     });

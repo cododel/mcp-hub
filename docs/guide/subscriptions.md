@@ -101,7 +101,7 @@ Per server, beside `passthrough`:
 ```json
 {
   "mcpServers": {
-    "chatty": { "command": "npx", "args": ["-y", "some-server"], "subscriptions": "off" }
+    "chatty": { "command": "bun", "args": ["/opt/servers/some-server/index.js"], "subscriptions": "off" }
   }
 }
 ```

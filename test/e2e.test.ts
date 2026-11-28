@@ -147,6 +147,7 @@ beforeAll(async () => {
     })
   );
   hub = await createHub({
+    mcpBodyLimit: '8kb',
     externalUrl: 'http://localhost:3000',
     configPath,
     dataPath: path.join(tmpDir, 'data'),
@@ -582,14 +583,10 @@ describe('OAuth', () => {
   });
 
   it('authenticates before parsing an oversized MCP body', async () => {
-    const oversized = JSON.stringify({ value: 'x'.repeat(1_100_000) });
-    await request(hub.app).post('/everything/mcp').set('Content-Type', 'application/json').send(oversized).expect(401);
-    await request(hub.app)
-      .post('/everything/mcp')
-      .set('Authorization', `Bearer ${accessToken}`)
-      .set('Content-Type', 'application/json')
-      .send(oversized)
-      .expect(413);
+    const oversized = JSON.stringify({ value: 'x'.repeat(16_384) });
+    const post = () => request(hub.app).post('/everything/mcp').set('Content-Type', 'application/json').send(oversized);
+    await post().expect(401);
+    await post().set('Authorization', `Bearer ${accessToken}`).expect(413);
   });
 
   /**

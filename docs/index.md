@@ -248,7 +248,7 @@ docker run -d --name mcp-hub \
   -e TRUSTED_PROXIES="192.168.1.0/24" \
   -v "$PWD/config:/config:ro" \
   -v "$PWD/data:/data" \
-  ghcr.io/ni-c/mcp-hub:0.10.0
+  ghcr.io/cododel/mcp-hub@sha256:<digest>
 ```
 
 Point a reverse proxy with a TLS certificate at `127.0.0.1:7690`, then add

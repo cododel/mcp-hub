@@ -52,7 +52,7 @@ services:
   test-write:
     <<: *hub-image
     image: "cododel-mcp-test-writer:${TRAEFIK_RESOURCE_NAME:?Set a unique name for this instance}"
-    command: [node, /app/test-write.mjs]
+    command: [bun, /app/test-write.mjs]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

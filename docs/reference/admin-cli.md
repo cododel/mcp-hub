@@ -9,7 +9,7 @@ Inside the container, which is where `CONFIG_PATH` and `DATA_PATH` are already
 set:
 
 ```sh
-docker exec mcp-hub node /app/dist/admin.js clients list
+docker exec mcp-hub bun /app/dist/admin.js clients list
 ```
 
 Installed from npm, the same commands are `mcp-hub-admin …` with `DATA_PATH`
@@ -134,7 +134,7 @@ non-zero exit code.
 Sets up an authenticator app for [two-factor login](/guide/two-factor).
 
 ```sh
-docker exec -it mcp-hub node /app/dist/admin.js totp init [--label <name>] [--light] [--no-confirm] [--force]
+docker exec -it mcp-hub bun /app/dist/admin.js totp init [--label <name>] [--light] [--no-confirm] [--force]
 ```
 
 Makes a 160-bit secret and shows it on **stderr** in every form an

@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * Demo server: a ticket tracker with a fixed backlog.
  *

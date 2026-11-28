@@ -219,7 +219,7 @@ describe('the --stdio entrypoint', () => {
   // on the real process rather than trusting the wrapper in isolation.
   it('keeps stdout free of everything but JSON-RPC', async () => {
     const configPath = writeConfig({ everything: { command: process.execPath, args: [EVERYTHING] } });
-    const child = spawn(process.execPath, ['--import', 'tsx', path.resolve('src/index.ts'), '--stdio'], {
+    const child = spawn(process.execPath, [path.resolve('src/index.ts'), '--stdio'], {
       cwd: path.resolve('.'),
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, CONFIG_PATH: configPath }
@@ -269,7 +269,7 @@ describe('the --stdio entrypoint', () => {
     );
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: ['--import', 'tsx', path.resolve('src/index.ts'), '--stdio'],
+      args: [path.resolve('src/index.ts'), '--stdio'],
       cwd: path.resolve('.'),
       env: { ...process.env, CONFIG_PATH: configPath } as Record<string, string>
     });
@@ -291,7 +291,7 @@ describe('the --stdio entrypoint', () => {
     const link = path.join(binDir, 'mcp-hub');
     fs.symlinkSync(path.resolve('src/index.ts'), link);
 
-    const child = spawn(process.execPath, ['--import', 'tsx', link, '--stdio'], {
+    const child = spawn(process.execPath, [link, '--stdio'], {
       cwd: path.resolve('.'),
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, CONFIG_PATH: configPath }

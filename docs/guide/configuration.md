@@ -140,7 +140,7 @@ time and renews it on its own; nothing to run, nothing to click.
 browser, so the flow is started from the console and finished in yours:
 
 ```sh
-docker exec mcp-hub node /app/dist/admin.js upstream login some-saas
+docker exec mcp-hub bun /app/dist/admin.js upstream login some-saas
 ```
 
 It prints a URL. Open it in a browser **that is signed in to the hub**, approve
@@ -175,11 +175,11 @@ loop. It enters a distinct `unauthorized` state, visible in `/health` and in
 hammer an upstream that has already made up its mind.
 
 ```sh
-docker exec mcp-hub node /app/dist/admin.js upstream list
-docker exec mcp-hub node /app/dist/admin.js upstream status some-saas
-docker exec mcp-hub node /app/dist/admin.js upstream refresh some-saas
-docker exec mcp-hub node /app/dist/admin.js upstream register some-saas
-docker exec mcp-hub node /app/dist/admin.js upstream logout some-saas
+docker exec mcp-hub bun /app/dist/admin.js upstream list
+docker exec mcp-hub bun /app/dist/admin.js upstream status some-saas
+docker exec mcp-hub bun /app/dist/admin.js upstream refresh some-saas
+docker exec mcp-hub bun /app/dist/admin.js upstream register some-saas
+docker exec mcp-hub bun /app/dist/admin.js upstream logout some-saas
 ```
 
 `logout` forgets the credentials here **and** asks the upstream to revoke the
@@ -330,7 +330,7 @@ Claude Code config.
 ## Letting a server ask the user: `passthrough`
 
 ```json
-"imap": { "command": "npx", "args": ["-y", "@ni-c/imap-mcp"], "passthrough": "off" }
+"imap": { "command": "bun", "args": ["/opt/servers/imap-mcp/index.js"], "passthrough": "off" }
 ```
 
 On MCP `2026-07-28` a server can ask the person at the far end a question
@@ -348,7 +348,7 @@ once. Like the other fields here, Claude Code ignores `passthrough`.
 ## Letting a server push: `subscriptions`
 
 ```json
-"chatty": { "command": "npx", "args": ["-y", "some-server"], "subscriptions": "off" }
+"chatty": { "command": "bun", "args": ["/opt/servers/some-server/index.js"], "subscriptions": "off" }
 ```
 
 On MCP `2026-07-28` a client can open a

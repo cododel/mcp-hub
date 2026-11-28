@@ -3,18 +3,18 @@
 Runs the hub the way it ships, and drives it the way a client does.
 
 ```sh
-npm run build                                   # the spawned tiers execute dist/
-MCPHUB_E2E_TIERS=inproc,process npm run test:e2e
+bun --bun run build                                   # the spawned tiers execute dist/
+MCPHUB_E2E_TIERS=inproc,process bun --bun run test:e2e
 ```
 
 For the container tier, build the image first:
 
 ```sh
 docker build -t mcp-hub:e2e .
-MCPHUB_E2E_TIERS=docker MCPHUB_EXPECT_DOCKER=1 npm run test:e2e
+MCPHUB_E2E_TIERS=docker MCPHUB_EXPECT_DOCKER=1 bun --bun run test:e2e
 ```
 
-`npm test` is untouched by all of this. That one is the pull-request gate and
+`bun --bun run test` is untouched by all of this. That one is the pull-request gate and
 stays fast; this one runs nightly and before a release.
 
 ## Why it exists
@@ -42,7 +42,7 @@ shape of question it cannot ask:
 | Tier | What it runs | What only it can answer |
 |---|---|---|
 | `inproc` | `createHub()` here | Fast; the only tier that can reach the supervisor. Mostly a debugging switch — reproduce a `process` failure without the spawn. |
-| `process` | `node dist/index.js` | The bootstrap, signals, orphaned children, a second process on the same state file. **The default.** |
+| `process` | `bun dist/index.js` | The bootstrap, signals, orphaned children, a second process on the same state file. **The default.** |
 | `docker` | the image, via `demo/compose.yml` | The user, the filesystem, the healthcheck, the init — and the public demo. |
 
 `MCPHUB_E2E_TIERS` is a positive list. **In CI it has no default**: a workflow

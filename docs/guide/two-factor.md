@@ -19,7 +19,7 @@ does not set the variable.
 interactively inside the container:
 
 ```sh
-docker exec -it mcp-hub node /app/dist/admin.js totp init
+docker exec -it mcp-hub bun /app/dist/admin.js totp init
 ```
 
 It prints a QR code into the terminal, the same secret as a setup key in groups

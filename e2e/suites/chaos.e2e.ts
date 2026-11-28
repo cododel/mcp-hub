@@ -331,15 +331,15 @@ describe.runIf(RUNS_HERE)('a child that answers with too much', () => {
 });
 
 describe.runIf(RUNS_HERE)('a hub that stops answering', () => {
-  it('says where its event loop is stuck when it never becomes ready', async () => {
-    // Asserts the harness rather than the hub: a wedged loop leaves only a
-    // "did not answer" behind, and this is the evidence that comes with it.
+  it('reports a readiness deadline while a wedged hub is still running', async () => {
+    // Bun cannot interrupt a wedged event loop to fetch an inspector stack.
+    // Keep the child output and distinguish a live process from an early exit.
     const preload = path.join(REPO_ROOT, 'e2e', 'fixtures', 'block-event-loop.cjs');
     const failure = await startGateway({
       prefix: 'chaos-wedged',
       tier: 'process',
       servers: { healthy: stdio('slow-start-server.mjs', { env: { START_DELAY_MS: '0' }, keepAlive: true }) },
-      env: { NODE_OPTIONS: `--require ${preload}` },
+      preload,
       readyTimeoutMs: 3_000,
       waitUntilSettled: false
     }).then(
@@ -349,7 +349,9 @@ describe.runIf(RUNS_HERE)('a hub that stops answering', () => {
       },
       (error: Error) => error
     );
-    expect(failure?.message).toMatch(/Where its event loop was:\n.*at blockTheEventLoop \(.*block-event-loop\.cjs:\d+:\d+\)/);
+    expect(failure?.message).toContain('did not answer within 3000ms');
+    expect(failure?.message).toContain('Blocking the event loop in the test fixture');
+    expect(failure?.message).toContain('The hub was still running when readiness expired.');
   }, 30_000);
 });
 

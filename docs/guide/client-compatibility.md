@@ -68,7 +68,7 @@ browser, no OAuth. Mint them a long-lived token bound to one resource:
 ```sh
 docker compose stop mcp-hub
 docker compose run --rm --no-deps mcp-hub \
-  node /app/dist/admin.js tokens create --resource hub --days 90 --label "openai"
+  bun /app/dist/admin.js tokens create --resource hub --days 90 --label "openai"
 docker compose up -d
 ```
 

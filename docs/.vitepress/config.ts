@@ -66,15 +66,11 @@ export default defineConfig({
           { text: "Changelog", link: "/reference/changelog" },
           {
             text: "Releases",
-            link: "https://github.com/ni-c/mcp-hub/releases",
-          },
-          {
-            text: "npm package",
-            link: "https://www.npmjs.com/package/@ni-c/mcp-hub",
+            link: "https://github.com/cododel/mcp-hub/releases",
           },
           {
             text: "Container image",
-            link: "https://github.com/ni-c/mcp-hub/pkgs/container/mcp-hub",
+            link: "https://github.com/cododel/mcp-hub/pkgs/container/mcp-hub",
           },
         ],
       },
@@ -136,7 +132,7 @@ export default defineConfig({
     },
 
     socialLinks: [
-      { icon: "github", link: "https://github.com/ni-c/mcp-hub" },
+      { icon: "github", link: "https://github.com/cododel/mcp-hub" },
       // VitePress ships no sponsors icon, so the glyph is Simple Icons'
       // "githubsponsors" (CC0), inlined; it inherits currentColor and follows
       // the theme.
@@ -152,7 +148,7 @@ export default defineConfig({
     search: { provider: "local" },
 
     editLink: {
-      pattern: "https://github.com/ni-c/mcp-hub/edit/main/docs/:path",
+      pattern: "https://github.com/cododel/mcp-hub/edit/main/docs/:path",
       text: "Edit this page on GitHub",
     },
 

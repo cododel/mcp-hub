@@ -213,7 +213,7 @@ is **not** retried: another attempt cannot produce a credential, and hammering
 an upstream that has already said no helps nobody.
 
 ```sh
-docker exec mcp-hub node /app/dist/admin.js upstream status <name>
+docker exec mcp-hub bun /app/dist/admin.js upstream status <name>
 ```
 
 `login_required` means there is nothing stored — run `upstream login <name>` and

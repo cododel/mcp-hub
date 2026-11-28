@@ -1,4 +1,4 @@
-#!/usr/bin/env tsx
+#!/usr/bin/env bun
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -20,7 +20,7 @@ import { catalogueFleet } from '../fixtures/fleets.js';
  * and must not be asserted. What survives is provably stable *before* it lands,
  * rather than plausible on the day it was taken.
  *
- *   npm run e2e:curate -- --file e2e/transcripts/chatgpt/connector-add.jsonl
+ *   bun --bun run e2e:curate -- --file e2e/transcripts/chatgpt/connector-add.jsonl
  */
 
 /**

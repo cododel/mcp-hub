@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * Demo server: a tiny documentation index over mcp-hub's own docs.
  *
