@@ -309,10 +309,13 @@ export async function createHub(options: HubOptions) {
     policyFor: name => connections.isCurrent(name, supervisor.get(name)?.config) ? watcher.current.get(name)?.unlock : undefined,
     poke: () => unlockSweep.poke(),
     onEvent: (name, message) => activity?.record(name, 'Access', message),
+    serverExists: name => !!connections.get(name),
     onResourceRevoked: (name, client) => managedStreams.close(name, client)
   });
   if (connections && consoleAccess && activity) {
-    app.use('/admin/api', consoleAccess, connectionApi(connections, supervisor, activity), consoleApiError);
+    app.use('/admin/api', consoleAccess, connectionApi(connections, supervisor, activity, slug => {
+      store.revokeServerAccess(resourceUrlForRoute(origin, slug, true).href, slug);
+    }), consoleApiError);
     app.use('/admin', consolePages());
   }
 
@@ -477,6 +480,10 @@ export async function createHub(options: HubOptions) {
     // authenticated client. Recheck its actual token before opening the route.
     if (managedMode && (!req.auth || !store.oidcFind('AccessToken', req.auth.token))) {
       res.status(401).set('WWW-Authenticate', 'Bearer error="invalid_token"').end();
+      return;
+    }
+    if (managedMode && req.auth && store.isAccessPaused(req.auth.clientId, resourceUrlForRoute(origin, name, true).href)) {
+      res.status(403).set('WWW-Authenticate', 'Bearer error="insufficient_scope"').end();
       return;
     }
     if (managedMode && req.auth && (req.method === 'GET' || isListenRequest(req.body))) {

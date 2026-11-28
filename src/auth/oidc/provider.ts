@@ -185,7 +185,7 @@ export function buildOidcProvider(store: AuthStore, options: OidcProviderOptions
           if (!options.requireResource) return options.externalUrl;
           throw new errors.InvalidTarget('A resource indicator is required');
         },
-        getResourceServerInfo: (_ctx, resourceIndicator) => {
+        getResourceServerInfo: (ctx, resourceIndicator) => {
           // The issuer itself is the unbound audience; it is not an MCP route,
           // so the canonicaliser would refuse it.
           if (resourceIndicator === options.externalUrl && !options.requireResource) {
@@ -196,6 +196,10 @@ export function buildOidcProvider(store: AuthStore, options: OidcProviderOptions
           // would not accept produces a 401 the client cannot act on.
           const canonical = resolve(resourceIndicator);
           if (!canonical) throw new errors.InvalidTarget('unknown resource');
+          const clientId = ctx.oidc.client?.clientId;
+          if (clientId && store.isAccessPaused(clientId, canonical.href)) {
+            throw new errors.AccessDenied('Client access is paused');
+          }
           return {
             audience: canonical.href,
             accessTokenTTL: ACCESS_TOKEN_TTL_S,

@@ -205,6 +205,11 @@ export function createOidcInteractionRoutes(options: OidcInteractionOptions): Ro
       const client = await provider.Client.find(clientId);
       const clientName = (client?.metadata() as Record<string, unknown> | undefined)?.client_name;
       const resources = canonicalizeRequestedResources(params.resource, options);
+      if (options.managedConsole && (!client || store.isAccessPaused(clientId) ||
+        resources.some(resource => store.isAccessPaused(clientId, resource)))) {
+        expired(res, 403, 'Client access is unavailable.');
+        return;
+      }
       store.saveApproval(clientId, redirectUri, typeof clientName === 'string' ? clientName : undefined, resources);
       for (const resource of resources) options.onApproval?.(resource);
       console.log(`mcp-hub: approved OAuth client ${logSafe(clientId)} for ${logSafe(redirectUri)}`);
@@ -262,6 +267,11 @@ export function createOidcInteractionRoutes(options: OidcInteractionOptions): Ro
       const client = await provider.Client.find(clientId);
       const clientName = (client?.metadata() as Record<string, unknown> | undefined)?.client_name;
       const resources = canonicalizeRequestedResources(params.resource, options);
+      if (options.managedConsole && (!client || store.isAccessPaused(clientId) ||
+        resources.some(resource => store.isAccessPaused(clientId, resource)))) {
+        expired(res, 403, 'Client access is unavailable.');
+        return;
+      }
       store.saveApproval(clientId, String(params.redirect_uri ?? ''), typeof clientName === 'string' ? clientName : undefined, resources);
       for (const resource of resources) options.onApproval?.(resource);
       console.log(`mcp-hub: approved OAuth client ${logSafe(clientId)} for ${logSafe(String(params.redirect_uri ?? ''))}`);

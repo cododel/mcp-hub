@@ -351,17 +351,35 @@ export class ConsoleConnections {
   private write(entry: Saved): void {
     const cfg = parsed(entry);
     const entries = new Map(this.entries).set(entry.slug, entry);
+    this.persist(entries, entry.slug);
+    this.expected.set(entry.slug, cfg);
+  }
+
+  remove(slug: string, beforeRemove: () => void): boolean {
+    if (!this.entries.has(slug)) return false;
+    const entries = new Map(this.entries);
+    entries.delete(slug);
+    this.persist(entries, slug, beforeRemove);
+    this.expected.delete(slug);
+    for (const [ticket, draft] of this.drafts) {
+      if (draft.entry.slug === slug) this.drafts.delete(ticket);
+    }
+    this.collect();
+    return true;
+  }
+
+  private persist(entries: Map<string, Saved>, slug: string, beforeRemove?: () => void): void {
     const connections = [...entries.values()];
     const mcpServers = Object.fromEntries(connections.filter((e) => !e.paused).map((e) => [e.slug, rawServer(e)]));
     const temp = this.file + '.' + crypto.randomUUID() + '.tmp';
     try {
       fs.writeFileSync(temp, JSON.stringify({ connections, mcpServers }), { mode: 0o600, flag: 'wx', flush: true });
-      this.onBeforeChange?.(entry.slug);
+      beforeRemove?.();
+      this.onBeforeChange?.(slug);
       fs.renameSync(temp, this.file);
     } finally {
       fs.rmSync(temp, { force: true });
     }
     this.entries = entries;
-    this.expected.set(entry.slug, cfg);
   }
 }

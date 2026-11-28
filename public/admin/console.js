@@ -57,9 +57,9 @@ function table(columns, rows, empty = 'No entries yet.') {
     '</tbody></table></div>';
 }
 function status(label) {
-  const color = ({ up: 'ok', down: 'bad', unauthorized: 'warn', starting: 'warn', pending: 'warn' })[label] || '';
+  const color = ({ up: 'ok', down: 'bad', unauthorized: 'warn', starting: 'warn', pending: 'warn', paused: 'warn', active: 'ok', granted: 'ok' })[label] || '';
   return '<span class="tag"><i class="dot ' + color + '"></i>' +
-    esc(({ up: 'Connected', down: 'Disconnected', unauthorized: 'Authorization required' })[label] || label) +
+    esc(({ up: 'Connected', down: 'Disconnected', unauthorized: 'Authorization required', paused: 'Paused', active: 'Active', granted: 'Granted', ungranted: 'No grant', 'server paused': 'Server paused', 'client paused': 'Client paused' })[label] || label) +
     '</span>';
 }
 const resource = (slug) => location.origin + '/mcp/' + encodeURIComponent(slug);
@@ -149,16 +149,18 @@ function serverDetails(s, clients, activity) {
       ]) +
         '<p class="muted">Use the public endpoint as the connector URL and select OAuth. Sign in and approve access to this server.</p><div class="actions">' +
         button(s.paused ? 'Resume server' : 'Pause server', s.paused ? 'resume' : 'pause', s.slug) +
+        button('Delete server', 'delete-server', s.slug) +
         (s.auth === 'oauth' ? link('Provider access', 'provider', s.slug, 'btn') : '') + '</div>',
     ) +
     '<div class="grid">' +
     card('Tool permissions', facts(Object.entries(s.policies).map(([t, p]) => [t, esc(policyLabels[p])])) || '') +
     card(
       'Client access',
-      clients.filter((c) => c.resources.includes(endpoint)).map((c) =>
-        '<div class="tool">' + link(c.name, 'client', c.id) +
-        button('Revoke', 'revoke', JSON.stringify([c.id, endpoint])) + '</div>'
-      ).join('') || '<small>No active grants.</small>',
+      table(
+        ['Client', 'Access', 'Actions'],
+        clients.map(c => [link(c.name, 'client', c.id), accessStatus(c, endpoint), resourceActions(c, endpoint)]),
+        'No clients registered.',
+      ),
     ) + '</div>' +
     card(
       'Activity',
@@ -330,29 +332,48 @@ function clientList(rows) {
     link('+ Register client', 'register', undefined, 'btn primary'),
   ) +
     table(
-      ['Client', 'Registration', 'Granted resources', ''],
+      ['Client', 'Registration', 'Status', 'Granted resources', ''],
       rows.map(
         (c) => [
           link(c.name, 'client', c.id),
           c.managed ? 'Manual' : 'Client-managed',
+          status(c.paused ? 'paused' : 'active'),
           c.resources.length,
           link('Details', 'client', c.id),
         ],
       ),
     );
 }
-function clientDetails(c) {
+function accessStatus(client, endpoint) {
+  if (client.paused) return status('client paused');
+  if (client.pausedResources.includes(endpoint)) return status('paused');
+  return status(client.resources.includes(endpoint) ? 'granted' : 'ungranted');
+}
+function resourceActions(client, endpoint) {
+  const paused = client.pausedResources.includes(endpoint);
+  return button(paused ? 'Resume access' : 'Pause access', 'pause-resource', JSON.stringify([client.id, endpoint, !paused])) +
+    (client.resources.includes(endpoint) ? button('Revoke access', 'revoke', JSON.stringify([client.id, endpoint])) : '');
+}
+function clientDetails(c, connections) {
   return head(
     c.name,
     'OAuth registration and granted resources.',
     c.managed ? link('Edit registration', 'registration', c.id, 'btn') : '',
   ) +
-    card('Registration', facts([['Client ID', code(c.id)], ['Redirect URIs', c.redirectUris.map(code).join('<br>')]])) +
+    card('Registration', facts([
+      ['Client ID', code(c.id)], ['Redirect URIs', c.redirectUris.map(code).join('<br>')],
+      ['Status', status(c.paused ? 'paused' : 'active')],
+    ]) + '<div class="actions">' +
+      button(c.paused ? 'Resume client' : 'Pause client', c.paused ? 'resume-client' : 'pause-client', c.id) +
+      button('Delete client', 'delete-client', c.id) + '</div>') +
     card(
       'Server access',
       table(
-        ['Resource', ''],
-        c.resources.map((url) => [code(url), button('Revoke access', 'revoke', JSON.stringify([c.id, url]))]),
+        ['Server', 'Access', 'Actions'],
+        connections.map(s => {
+          const endpoint = resource(s.slug);
+          return [link(s.name, 'server', s.slug), s.paused ? status('server paused') : accessStatus(c, endpoint), resourceActions(c, endpoint)];
+        }),
       ),
     );
 }
@@ -456,7 +477,7 @@ async function render() {
       section = 'clients';
       const rows = await api('clients'), c = rows.find((row) => row.id === id);
       if ((page === 'client' || page === 'registration') && !c) throw new Error('Client not found.');
-      content = page === 'clients' ? clientList(rows) : page === 'client' ? clientDetails(c) : registration(c);
+      content = page === 'clients' ? clientList(rows) : page === 'client' ? clientDetails(c, await api('servers')) : registration(c);
     } else if (page === 'approvals' || page === 'request') {
       section = 'approvals';
       content = page === 'approvals'
@@ -532,6 +553,21 @@ async function handleAction(b) {
   if (kind === 'pause' || kind === 'resume') {
     if (kind === 'pause' && !await confirmChoice('Pause this server and close access to its tools?')) return;
     await api('servers/' + encodeURIComponent(id) + '/pause', { paused: kind === 'pause' });
+  } else if (kind === 'delete-server') {
+    if (!await confirmChoice('Delete this server, its connection settings and all client grants for it?')) return;
+    await api('servers/' + encodeURIComponent(id) + '/delete', {});
+    location.hash = href('servers');
+    return;
+  } else if (kind === 'delete-client') {
+    if (!await confirmChoice('Delete this client and revoke all its access?')) return;
+    await api('clients/delete', { id });
+    location.hash = href('clients');
+    return;
+  } else if (kind === 'pause-client' || kind === 'resume-client') {
+    await api('clients/pause', { id, paused: kind === 'pause-client' });
+  } else if (kind === 'pause-resource') {
+    const [client, endpoint, paused] = JSON.parse(id);
+    await api('clients/pause', { id: client, resource: endpoint, paused });
   } else if (kind === 'revoke') {
     const [client, endpoint] = JSON.parse(id);
     if (!await confirmChoice('Revoke this client’s access to ' + endpoint + '?')) return;

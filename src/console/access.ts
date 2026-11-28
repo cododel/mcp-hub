@@ -25,7 +25,8 @@ interface ConsoleAccessOptions {
   policyFor: (server: string) => UnlockPolicy | undefined;
   poke?: () => void;
   onEvent?: (server: string, message: string) => void;
-  onResourceRevoked?: (server: string, clientId: string) => void;
+  onResourceRevoked?: (server: string | undefined, clientId: string) => void;
+  serverExists?: (server: string) => boolean;
 }
 
 interface ConsoleSession {
@@ -215,7 +216,9 @@ export function createConsoleAccess(options: ConsoleAccessOptions) {
         name: registrations[id]?.client_name ?? approvals[id]?.clientName ?? id,
         redirectUris: registrations[id]?.redirect_uris ?? approvals[id]?.redirectUris ?? [],
         managed: store.isOperatorManaged(id),
-        resources: approvals[id]?.resources ?? []
+        resources: approvals[id]?.resources ?? [],
+        paused: store.isAccessPaused(id),
+        pausedResources: store.pausedAccess(id).filter(resource => resource !== '*')
       }))
     );
   });
@@ -267,6 +270,53 @@ export function createConsoleAccess(options: ConsoleAccessOptions) {
     store.updateClient({ ...client, ...metadata });
     res.json({ id });
   });
+  function endAccess(clientId: string, server?: string): void {
+    store.revokeUnlockGrants({ clientId, server });
+    for (const request of runtime.pending()) {
+      if (request.clientId === clientId && (server === undefined || request.server === server)) {
+        runtime.decide(request.id, 'denied');
+      }
+    }
+    options.onResourceRevoked?.(server, clientId);
+    options.poke?.();
+  }
+
+  router.post('/clients/delete', (req, res) => {
+    const { id } = req.body ?? {};
+    if (typeof id !== 'string' || !store.deleteClient(id)) {
+      error(res, 404, 'Client not found.');
+      return;
+    }
+    endAccess(id);
+    res.json({ saved: true });
+  });
+
+  router.post('/clients/pause', (req, res) => {
+    const { id, resource, paused } = req.body ?? {};
+    if (typeof id !== 'string' || typeof paused !== 'boolean') {
+      error(res, 400, 'Invalid access change.');
+      return;
+    }
+    let server: string | undefined;
+    if (resource !== undefined) {
+      const match = typeof resource === 'string' && resource.startsWith(origin)
+        ? /^\/mcp\/([a-zA-Z0-9_-]+)$/.exec(resource.slice(origin.length))
+        : null;
+      if (!match || !options.serverExists?.(match[1])) {
+        error(res, 404, 'Server not found.');
+        return;
+      }
+      server = match[1];
+    }
+    if (!store.setAccessPaused(id, resource ?? '*', paused)) {
+      error(res, 404, 'Client not found.');
+      return;
+    }
+    if (paused) endAccess(id, server);
+    if (server) options.onEvent?.(server, paused ? 'Client access paused' : 'Client access resumed');
+    res.json({ saved: true });
+  });
+
   router.post('/clients/revoke', (req, res) => {
     const { id, resource } = req.body ?? {};
     const match =
@@ -277,9 +327,7 @@ export function createConsoleAccess(options: ConsoleAccessOptions) {
       error(res, 404, 'No such granted resource.');
       return;
     }
-    for (const r of runtime.pending()) if (r.server === match[1] && r.clientId === id) runtime.decide(r.id, 'denied');
-    options.onResourceRevoked?.(match[1], id);
-    options.poke?.();
+    endAccess(id, match[1]);
     options.onEvent?.(match[1], 'Client access revoked');
     res.json({ revoked: true });
   });
@@ -320,6 +368,7 @@ export function createConsoleAccess(options: ConsoleAccessOptions) {
         action !== 'approve' ||
         !policy ||
         !available(request).includes(duration) ||
+        store.isAccessPaused(request.clientId, origin + '/mcp/' + request.server) ||
         !store.getApproval(request.clientId)?.resources.includes(origin + '/mcp/' + request.server)
       ) {
         error(res, 409, 'The request or its access policy changed.');

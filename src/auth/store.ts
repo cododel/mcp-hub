@@ -216,6 +216,7 @@ interface PersistedState {
   refreshTokens: Record<string, RefreshTokenRecord>; // keyed by sha256(token)
   approvals: Record<string, ClientApproval>; // keyed by client_id
   consumedRefreshTokens: Record<string, ConsumedRefreshToken>; // keyed by sha256(token)
+  pausedAccess: Record<string, string[]>; // client ID to resource URLs, or "*" for all
   revokedBefore: Record<string, number>; // client_id -> epoch milliseconds
   apiTokens: Record<string, ApiTokenRecord>; // keyed by token id (jti)
   clientLifecycle: Record<string, ClientLifecycle>; // keyed by client_id
@@ -550,6 +551,9 @@ export class AuthStore {
         Object.fromEntries(Object.entries(bare(state.approvals)).map(([id, approval]) => [id, AuthStore.normalizeApproval(approval)]))
       ),
       consumedRefreshTokens: bare(state.consumedRefreshTokens),
+      pausedAccess: bare(Object.fromEntries(Object.entries(bare(state.pausedAccess)).filter(
+        ([, entries]) => Array.isArray(entries) && entries.every(entry => typeof entry === 'string')
+      ))),
       revokedBefore: bare(state.revokedBefore),
       apiTokens: bare(state.apiTokens),
       clientLifecycle: bare(state.clientLifecycle),
@@ -971,6 +975,15 @@ export class AuthStore {
       if (!this.state.clients[clientId] && !this.state.approvals[clientId]) return false;
       this.forgetClient(clientId);
       delete this.state.approvals[clientId];
+      for (const [model, records] of Object.entries(this.state.oidcArtifacts)) {
+        for (const [id, record] of Object.entries(records)) {
+          const params = model === 'Interaction' ? record.payload.params as { client_id?: unknown } | undefined : undefined;
+          if (record.payload.clientId === clientId || params?.client_id === clientId) delete records[id];
+        }
+      }
+      for (const [id, grant] of Object.entries(this.state.unlockGrants)) {
+        if (grant.clientId === clientId) delete this.state.unlockGrants[id];
+      }
       for (const [hash, record] of Object.entries(this.state.refreshTokens)) {
         if (record.clientId === clientId) delete this.state.refreshTokens[hash];
       }
@@ -988,6 +1001,7 @@ export class AuthStore {
   private forgetClient(clientId: string): void {
     delete this.state.clients[clientId];
     delete this.state.clientLifecycle[clientId];
+    delete this.state.pausedAccess[clientId];
   }
 
   /** Notes that a client was used. Cheap to call on every request: it only
@@ -1137,6 +1151,42 @@ export class AuthStore {
     });
   }
 
+  pausedAccess(clientId: string): string[] {
+    this.reloadIfChanged();
+    return [...(this.state.pausedAccess[clientId] ?? [])];
+  }
+
+  isAccessPaused(clientId: string, resource?: string): boolean {
+    this.reloadIfChanged();
+    const paused = this.state.pausedAccess[clientId];
+    return paused?.includes('*') === true || (resource !== undefined && paused?.includes(resource) === true);
+  }
+
+  setAccessPaused(clientId: string, resource: string, paused: boolean): boolean {
+    return this.mutate(() => {
+      if (!this.state.clients[clientId] && !this.state.approvals[clientId]) return false;
+      const entries = new Set(this.state.pausedAccess[clientId]);
+      if (paused) entries.add(resource);
+      else entries.delete(resource);
+      if (entries.size) this.state.pausedAccess[clientId] = [...entries];
+      else delete this.state.pausedAccess[clientId];
+      return true;
+    });
+  }
+
+  revokeServerAccess(resource: string, server: string): void {
+    this.mutate(() => {
+      for (const clientId of Object.keys(this.state.approvals)) {
+        this.revokeResourceAccessUnderLock(clientId, resource, server);
+      }
+      for (const [clientId, entries] of Object.entries(this.state.pausedAccess)) {
+        const remaining = entries.filter(entry => entry !== resource);
+        if (remaining.length) this.state.pausedAccess[clientId] = remaining;
+        else delete this.state.pausedAccess[clientId];
+      }
+    });
+  }
+
   listApprovals(): Record<string, ClientApproval> {
     this.reloadIfChanged();
     return structuredClone(this.state.approvals);
@@ -1144,31 +1194,33 @@ export class AuthStore {
 
   /** Withdraw one resource while preserving tokens and scopes for the client's other MCPs. */
   revokeResourceAccess(clientId: string, resource: string, server: string): boolean {
-    return this.mutate(() => {
-      const approval = this.state.approvals[clientId];
-      if (!approval?.resources.includes(resource)) return false;
-      approval.resources = approval.resources.filter(item => item !== resource);
-      for (const [model, records] of Object.entries(this.state.oidcArtifacts)) {
-        for (const [id, record] of Object.entries(records)) {
-          const payload = record.payload;
-          if (payload.clientId !== clientId) continue;
-          if (model === 'Grant' && payload.resources && typeof payload.resources === 'object') {
-            delete (payload.resources as Record<string, unknown>)[resource];
-          } else if (['AccessToken', 'RefreshToken', 'AuthorizationCode'].includes(model)) {
-            if (payload.aud === resource || payload.resource === resource) delete records[id];
-            else if (Array.isArray(payload.resource) && payload.resource.includes(resource)) {
-              const remaining = payload.resource.filter(item => item !== resource);
-              if (remaining.length) payload.resource = remaining;
-              else delete records[id];
-            }
+    return this.mutate(() => this.revokeResourceAccessUnderLock(clientId, resource, server));
+  }
+
+  private revokeResourceAccessUnderLock(clientId: string, resource: string, server: string): boolean {
+    const approval = this.state.approvals[clientId];
+    if (!approval?.resources.includes(resource)) return false;
+    approval.resources = approval.resources.filter(item => item !== resource);
+    for (const [model, records] of Object.entries(this.state.oidcArtifacts)) {
+      for (const [id, record] of Object.entries(records)) {
+        const payload = record.payload;
+        if (payload.clientId !== clientId) continue;
+        if (model === 'Grant' && payload.resources && typeof payload.resources === 'object') {
+          delete (payload.resources as Record<string, unknown>)[resource];
+        } else if (['AccessToken', 'RefreshToken', 'AuthorizationCode'].includes(model)) {
+          if (payload.aud === resource || payload.resource === resource) delete records[id];
+          else if (Array.isArray(payload.resource) && payload.resource.includes(resource)) {
+            const remaining = payload.resource.filter(item => item !== resource);
+            if (remaining.length) payload.resource = remaining;
+            else delete records[id];
           }
         }
       }
-      for (const [id, grant] of Object.entries(this.state.unlockGrants)) {
-        if (grant.clientId === clientId && grant.server === server) delete this.state.unlockGrants[id];
-      }
-      return true;
-    });
+    }
+    for (const [id, grant] of Object.entries(this.state.unlockGrants)) {
+      if (grant.clientId === clientId && grant.server === server) delete this.state.unlockGrants[id];
+    }
+    return true;
   }
 
   revokeApproval(clientId: string): void {
@@ -1368,6 +1420,7 @@ export class AuthStore {
       if (!Array.isArray(amr) || !amr.includes('otp')) return undefined;
     }
     const clientId = record.payload.clientId;
+    if (typeof clientId === 'string' && this.state.pausedAccess[clientId]?.includes('*')) return undefined;
     const issuedAt = record.payload.iat;
     if (typeof clientId === 'string' && typeof issuedAt === 'number') {
       const cutoff = this.state.revokedBefore[clientId];

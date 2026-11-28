@@ -78,7 +78,8 @@ export class OidcTokenVerifier {
     if (audience !== undefined && audience !== this.options.externalUrl) {
       resource = this.resolve(audience);
       if (!resource) throw invalidToken('Invalid token audience');
-      if (this.options.oauthOnly && !this.store.getApproval(clientId)?.resources.includes(resource.href)) {
+      if (this.options.oauthOnly && (this.store.isAccessPaused(clientId, resource.href) ||
+        !this.store.getApproval(clientId)?.resources.includes(resource.href))) {
         throw invalidToken('Invalid grant for this resource');
       }
     } else if (this.options.requireResource) {

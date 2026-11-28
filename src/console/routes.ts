@@ -41,7 +41,7 @@ export function consolePages() {
 }
 
 /** Mounted behind the operator session and mutation CSRF middleware. */
-export function connectionApi(connections: ConsoleConnections, supervisor: Supervisor, activity: ConsoleActivity) {
+export function connectionApi(connections: ConsoleConnections, supervisor: Supervisor, activity: ConsoleActivity, revokeServer: (slug: string) => void) {
   const router = Router();
   router.get('/servers', (_req, res) => {
     res.json(
@@ -90,6 +90,15 @@ export function connectionApi(connections: ConsoleConnections, supervisor: Super
     }
     connections.setPaused(slug, req.body.paused);
     activity.record(slug, 'Configuration', req.body.paused ? 'Server paused' : 'Server resumed');
+    res.json({ saved: true });
+  });
+  router.post('/servers/:slug/delete', (req, res) => {
+    const { slug } = req.params;
+    if (!connections.remove(slug, () => revokeServer(slug))) {
+      res.sendStatus(404);
+      return;
+    }
+    activity.record(slug, 'Configuration', 'Server removed');
     res.json({ saved: true });
   });
   router.post('/servers/:slug/provider', (req, res, next) => {

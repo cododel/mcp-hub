@@ -20,9 +20,9 @@ export class ManagedStreams {
     response.once('close', release);
   }
 
-  close(server: string, client?: string): void {
+  close(server: string | undefined, client?: string): void {
     for (const [response, owner] of this.open) {
-      if (owner.server === server && (client === undefined || owner.client === client)) response.end();
+      if ((server === undefined || owner.server === server) && (client === undefined || owner.client === client)) response.end();
     }
   }
 }
