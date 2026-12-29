@@ -1,5 +1,7 @@
 # Configuration
 
+The managed console stores its registry in `/data/mcp.json`. Use **Servers** in `/admin/` to change it. The file format below is for manually configured installations. See [Getting started](/guide/getting-started).
+
 mcp-hub reads a single file — `/config/mcp.json` by default, overridable with
 `CONFIG_PATH`. Its schema is Claude Code's `mcpServers` block, so entries move
 between the two without translation. Mount the file's **directory** into the

@@ -298,7 +298,5 @@ access to the hub's process or files.
 
 ### Where do I report a security issue?
 
-[GitHub private vulnerability
-reporting](https://github.com/ni-c/mcp-hub/security/advisories/new). Please do
-not open a public issue, and leave real credentials and hostnames out of the
-report.
+Follow the [private reporting instructions](https://github.com/cododel/mcp-hub/blob/main/SECURITY.md).
+Keep credentials, tokens, private hostnames and configuration out of reports.

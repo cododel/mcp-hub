@@ -38,10 +38,9 @@ EXTERNAL_URL=http://localhost:3000 PASSWORD=dev \
 ## Expectations
 
 - **Tests.** Behaviour changes come with a test that fails without the change.
-  The fast suite runs in a few seconds — run it before pushing. CI runs it on
-  Node 24 and 26, plus CodeQL and a Trivy scan of both container images. The
-  end-to-end suite runs nightly, on any pull request that touches `e2e/` or
-  `demo/`, and as a gate on release tags.
+  CI runs the fast suite on the pinned Bun version, checks CodeQL and
+  Trivy, and exercises in-process and subprocess E2E tiers. The container
+  jobs run Docker E2E against the checked image on both architectures.
 - **Nothing sleeps in a test.** Wait for a condition with a deadline, never for
   a duration. Timing constants live in `src/timings.ts` so that behaviour which
   takes a minute in production can be *configured* short rather than waited out;

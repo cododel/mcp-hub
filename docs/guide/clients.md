@@ -1,5 +1,7 @@
 # Connecting clients
 
+For the managed console, use the exact `/mcp/<slug>` URL shown under **Servers**. The `/hub` and `/<name>/mcp` examples below describe file-based installations. See [Getting started](/guide/getting-started).
+
 Every MCP endpoint the hub exposes is Streamable HTTP behind an OAuth 2.1
 bearer token. Any client that supports remote MCP servers with OAuth can use
 it — Claude is shown here as the reference; the full per-client list, from
@@ -48,56 +50,24 @@ Claude Code opens a browser for the OAuth flow on first use, the same way.
 
 ## ChatGPT
 
-Enable Settings → **Security and login** → *Developer mode*, then go to
-Settings → **Plugins** → *Browse plugins* and press **+**.
+For the Dokploy deployment, publish the server in **Servers** first.
+Use OAuth and the full resource URL shown in the console, such as
+`https://mcp.example.net/mcp/research`. The hub accepts client metadata
+from `https://chatgpt.com`. The default Dokploy policy has dynamic
+registration disabled for incoming clients. Leave the registration URL
+empty and use CIMD.
 
-In the left column of the dialog: give the connector a *Name*, leave
-*Connection* on **Server URL** and enter the endpoint **including its path**,
-then set *Authentication* to **OAuth** and tick the risk acknowledgement.
-
-::: warning The path is not optional
-`https://mcp.example.net/` is not an MCP endpoint. ChatGPT falls back to
-probing `/mcp`, and all you see is
-`{"error":"invalid_token","error_description":"Missing Authorization header"}`.
-Use `https://mcp.example.net/hub` or `https://mcp.example.net/<name>/mcp`.
-:::
-
-Open **Advanced OAuth settings** and fill in the fields under *OAuth endpoints*.
-The hub supports both registration methods ChatGPT offers, so either works:
-**CIMD** is what it picks by default and needs no registration URL, while
-*Dynamic Client Registration (DCR)* stays greyed out until one is present in the
-form. See [client registration](/guide/client-registration) for what the two do.
-
-| Field | Value |
+| Setting | Value for this example |
 |---|---|
-| Auth URL | `https://mcp.example.net/authorize` |
-| Token URL | `https://mcp.example.net/token` |
-| Registration URL | `https://mcp.example.net/register` (only for DCR) |
-| Authorization server base | `https://mcp.example.net` (no trailing slash) |
-| Resource | the connector URL, e.g. `https://mcp.example.net/hub` |
+| Server URL and resource | `https://mcp.example.net/mcp/research` |
+| Authorization server | `https://mcp.example.net` |
+| Authorization endpoint | `https://mcp.example.net/authorize` |
+| Token endpoint | `https://mcp.example.net/token` |
 
-*Resource* has to be a canonical resource identifier — `/hub` or
-`/<name>/mcp`, the same value the RFC 9728 document names. Anything else is
-rejected with `invalid_target`.
-
-Two settings stay untouched: leave *Base scopes* and *Default scopes* empty
-(the hub advertises no `scopes_supported`, and requesting one fails with
-`invalid_scope`), and leave **OIDC disabled** — the hub only mirrors its RFC
-8414 document at the [OIDC discovery path](/reference/endpoints#discovery-documents),
-it is not an OpenID Connect provider.
-
-Press *Create*, and ChatGPT identifies itself, opens the hub's login page and
-asks for the password. On the CIMD path the login page names the connector's
-metadata document URL under *Identified by*; on the DCR path the hub logs a
-`registered OAuth client` line instead. From then on the connector reconnects
-on its own.
-
-::: tip Sign in appears to do nothing?
-On hubs older than 0.7.0 the interactive pages sent a `form-action 'self'`
-CSP, which browsers also apply to the redirect that carries the code back to
-the client. The password was accepted and the redirect silently dropped, so
-the window just sat there. Upgrade the hub.
-:::
+Use the actual public hostname throughout. Authenticate with the operator
+password and TOTP when prompted. Confirm the requested resource and verify
+the grant under **Clients**. These settings are independent of the
+authorization method used between the hub and the external MCP server.
 
 ## Codex CLI
 

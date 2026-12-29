@@ -1,109 +1,60 @@
 # Deployment
 
-Three ways to run mcp-hub, then everything around it: the reverse proxy, custom
-images, logging, fail2ban and client revocation.
-
-## Option A — prebuilt image from GHCR
-
-Recommended. Multi-arch images (`linux/amd64`, `linux/arm64`) are published on
-every push to `main` and on every `vX.Y.Z` release tag.
+For Dokploy use the [production instructions](https://github.com/cododel/mcp-hub/blob/main/deploy/dokploy/README.md).
+The CI job publishes `linux/amd64` and `linux/arm64` images with
+`sha-<full-commit>` tags and writes the gateway digest to `deploy/production`.
+The Compose file on `main` builds from source. To pull a particular release
+directly, use the digest from the release manifest.
 
 ```sh
 docker pull ghcr.io/cododel/mcp-hub@sha256:<digest>
 ```
 
-| Tag | Points at |
-|---|---|
-| `latest` | tip of `main` |
-| `X.Y.Z` | a release |
-| `X.Y` | the latest patch of that minor |
-| `sha-<commit>` | one specific build |
+## Docker Compose
 
-Use a version tag, not `latest`, so updates happen when you decide. For a truly
-immutable deployment, record the resolved digest from `docker image inspect`
-and pin `ghcr.io/cododel/mcp-hub@sha256:<digest>`.
-
-Update with `docker compose pull && docker compose up -d`.
-
-## Option B — build from source
+For a new standalone installation build the [web console example](https://github.com/cododel/mcp-hub/blob/main/docker-compose.example.yml)
+from the repository root. Use an empty private directory owned by UID 1000.
 
 ```sh
-git clone https://github.com/ni-c/mcp-hub.git && cd mcp-hub
-cp docker-compose.example.yml docker-compose.yml   # adjust
-mkdir -p config && cp mcp.json.example config/mcp.json   # adjust
-docker compose up -d --build
+git clone https://github.com/cododel/mcp-hub.git
+cd mcp-hub
+sudo install -d -m 700 -o 1000 -g 1000 data
+export GATEWAY_HOST=mcp.example.net
+docker compose -f docker-compose.example.yml up -d --build
 ```
 
-## Option C — Bun, without a container
+Replace the hostname with your own. Configure the [reverse proxy](#reverse-proxy)
+for `127.0.0.1:7690` and finish [operator setup](/guide/getting-started).
+The standalone example uses `./data` for all state. The Dokploy deployment
+uses the project volume `production-state`.
 
-Use the runtime version in `.bun-version` from a checkout of this repository.
+## File-based configuration
+
+The [file-based Compose example](https://github.com/cododel/mcp-hub/blob/main/docker-compose.file.example.yml)
+retains the read-only `./config` mount, environment expansion and optional
+Docker proxy. Prepare `./data` as above. This example expects the external
+Docker network `mcp-net`. Create it once with `docker network create mcp-net`
+if it does not exist. Configure the public URL, trusted proxies and
+[login environment](/reference/environment#environment-based-login).
+
+For a new installation, start with `{"mcpServers":{}}` in `config/mcp.json`.
+Use `mcp.json.example` as a catalog. Its command names, image digests and
+service addresses are placeholders. Enable only installed and trusted servers.
+The Docker entries require a configured policy proxy, disabled in the example.
+Use `docker compose -f docker-compose.file.example.yml up -d --build`.
+Keep existing configurations and volumes when updating this mode.
+
+To run the file-based gateway without a container, use the Bun version
+in `.bun-version`. Set the login environment before starting the process.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 bun --bun run build
-CONFIG_PATH=./mcp.json DATA_PATH=./data PASSWORD_HASH='…' \
-  EXTERNAL_URL='https://mcp.example.net' \
-  bun dist/index.js
+CONFIG_PATH=./config/mcp.json DATA_PATH=./data EXTERNAL_URL=https://mcp.example.net bun dist/index.js
 ```
 
-Outside a container the port defaults to `3000`.
-
-## Docker Compose
-
-The repository ships a hardened
-[`docker-compose.example.yml`](https://github.com/ni-c/mcp-hub/blob/main/docker-compose.example.yml).
-The parts that matter:
-
-```yaml
-services:
-  mcp-hub:
-    image: ghcr.io/cododel/mcp-hub@sha256:<digest>   # pin a digest in production
-    container_name: mcp-hub
-    restart: unless-stopped
-
-    # Bind to the interface your reverse proxy reaches.
-    ports:
-      - "127.0.0.1:7690:80"
-
-    environment:
-      EXTERNAL_URL: "https://mcp.example.net"
-      TRUSTED_PROXIES: "192.168.1.0/24"
-      PASSWORD_HASH: "${PASSWORD_HASH}"
-      # Secrets referenced as ${VAR} in mcp.json, supplied through .env:
-      PAPERLESS_API_TOKEN: "${PAPERLESS_API_TOKEN}"
-
-    volumes:
-      - "./config:/config:ro"
-      - "./data:/data"           # chown 1000:1000 on the host
-
-    # Hardening — keep these.
-    read_only: true
-    mem_limit: 1g
-    pids_limit: 300
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    tmpfs:
-      - /tmp:size=64m,mode=1777
-      - /home/node/.cache:size=128m,mode=0700,uid=1000,gid=1000
-```
-
-`read_only: true` means child servers cannot write into the image. Deliberate
-persistent state belongs under `/data`; transient caches belong in the tmpfs
-mounts.
-
-::: warning The bind-mounted data directory
-The container runs as uid 1000. A bind-mounted `./data` keeps the host's
-ownership, so it has to be chowned once:
-
-```sh
-mkdir -p data && sudo chown -R 1000:1000 data
-```
-
-Without this the hub cannot create `jwt-key.pem`. A **named volume** inherits
-the image's ownership instead and needs no chown.
-:::
+Outside a container the default port is `3000`. The sections below cover
+file-based deployments. Dokploy exposes only the paths in its production guide.
 
 ## Reverse proxy
 
@@ -116,7 +67,7 @@ mcp-hub speaks plain HTTP and expects a proxy in front of it. Requirements:
 | **Overwrite** `X-Forwarded-For` | an appended header lets clients forge their address — see [Security](/guide/security#trusted-proxies) |
 | Response buffering **off** | MCP responses stream |
 | Read timeout above 310 s | a tool call may take up to `MCP_CALL_TIMEOUT_MS` (300 s) to answer; a proxy that cuts it sooner cancels it at the child |
-| Body limit at or below `MCP_BODY_LIMIT` | reject oversized payloads before they reach Node |
+| Body limit at or below `MCP_BODY_LIMIT` | reject oversized payloads before they reach the gateway |
 
 ### nginx
 
@@ -343,6 +294,8 @@ When the CLI executables are on PATH, the same commands are `mcp-hub-admin clien
 `upstream`, `CONFIG_PATH` — pointing at the same files the hub uses.
 
 ## API tokens
+
+Use this section for file-based routing. Managed MCP routes require an OAuth access token.
 
 The same CLI mints, lists and revokes the long-lived tokens used by
 [API clients that cannot do OAuth](/guide/client-compatibility#camp-2-api-clients-use-an-api-token):

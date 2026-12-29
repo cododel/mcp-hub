@@ -5,7 +5,8 @@ before wiring up anything real. No reverse proxy, no certificates, no
 credentials to invent.
 
 ```sh
-docker compose up -d
+docker build -t mcp-hub:local ..
+docker compose up -d --build
 curl -s localhost:7690/livez
 ```
 
@@ -104,7 +105,7 @@ live — the next start is a blank slate.
 
 Use
 [`docker-compose.example.yml`](../docker-compose.example.yml) for that, and
-read [the deployment guide](https://mcp-hub.ni-c.de/guide/deployment). Four
+read [the deployment guide](../docs/guide/deployment.md). Four
 things here are deliberately wrong for a real host: a password published in a
 file, plain HTTP, a one-minute idle timeout, and state in a volume nobody
 backs up.

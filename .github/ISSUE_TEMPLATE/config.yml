@@ -1,11 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Question or discussion
-    url: https://github.com/ni-c/mcp-hub/discussions
-    about: Setup help, "how do I…", ideas that are not yet concrete features
   - name: Security vulnerability
-    url: https://github.com/ni-c/mcp-hub/security/advisories/new
-    about: Please report vulnerabilities privately, never as a public issue
-  - name: Documentation
-    url: https://mcp-hub.ni-c.de
-    about: Guides, client compatibility matrix and full reference
+    url: https://github.com/cododel/mcp-hub/blob/main/SECURITY.md
+    about: Read the private reporting instructions before sharing any details.
+  - name: Setup and documentation
+    url: https://github.com/cododel/mcp-hub/blob/main/README.md
+    about: Install the gateway and configure the web console.

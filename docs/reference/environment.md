@@ -4,17 +4,32 @@ Everything mcp-hub reads from its own environment. Variables referenced as
 `${VAR}` from `mcp.json` are separate — those are your servers' secrets and are
 described under [configuration](/guide/configuration#environment-expansion).
 
-## Required
+## Web console and public URL
 
 | Variable | Description |
 |---|---|
 | `EXTERNAL_URL` | The public base URL exactly as clients see it, e.g. `https://mcp.example.net`. No trailing path. Every OAuth metadata document, redirect and resource identifier is derived from it. Missing → the process exits at startup. |
+| `OPERATOR_SETUP` | `web` enables first-run enrollment on HTTPS. The hub loads the password hash and TOTP seed from `operator.json` in the data directory. Leave unset for environment-based login. |
+| `MANAGED_CONSOLE` | `true` enables `/admin/` and a writable server registry. Requires `OPERATOR_SETUP=web`, forces resource binding, rejects `DEFAULT_RESOURCE` and disables environment expansion in the registry. |
+
+The production Compose file derives `EXTERNAL_URL` from `GATEWAY_HOST`
+(default `mcp-hub.cododel.dev`). The standalone Compose example requires
+a hostname. Both set `CONFIG_PATH=/data/mcp.json`, enable web setup and
+the console, and restrict incoming registration to CIMD from `https://chatgpt.com`.
+Neither needs password or TOTP variables. These switches apply to HTTP mode.
+
+## Environment-based login
+
+When `OPERATOR_SETUP` is unset, configure the login separately.
+
+| Variable | Description |
+|---|---|
 | `PASSWORD_HASH` *or* `PASSWORD` | The login secret. `PASSWORD_HASH` takes precedence and is what you should use. With neither set — or with a `PASSWORD_HASH` that is not a bcrypt hash — the hub starts with its login **disabled**: a startup warning, `503` on the sign-in page, and no way to approve a client. |
 
-Generate the hash with:
+For this mode only, generate the hash interactively and keep the output private.
 
 ```sh
-htpasswd -bnBC 10 "" 'yourpassword' | tr -d ':\n'
+htpasswd -nBC 12 "" | cut -c 2-
 ```
 
 `PASSWORD` compares in constant time, but it puts the plain-text secret in the
@@ -23,7 +38,7 @@ it. Use it only for a throwaway test.
 
 ## Two-factor login
 
-See [two-factor login](/guide/two-factor) for what these do and how to set them up.
+Web enrollment always uses TOTP. For environment-based login see [two-factor login](/guide/two-factor) for what these do and how to set them up.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -45,7 +60,7 @@ See [Client registration](/guide/client-registration) for what these do.
 | Variable | Default | Description |
 |---|---|---|
 | `CLIENT_REGISTRATION` | `cimd,dcr` | Which mechanisms a client may use to obtain a `client_id`, comma-separated. `cimd` = [Client ID Metadata Documents](/guide/client-registration#client-id-metadata-documents), `dcr` = [RFC 7591 dynamic registration](/guide/client-registration#dynamic-client-registration). Dropping `dcr` removes `registration_endpoint` from the discovery document and makes `/register` answer `404`; dropping `cimd` removes `client_id_metadata_document_supported` and treats a URL `client_id` as unknown. An unknown value exits at startup. |
-| `CIMD_ALLOWED_ORIGINS` | *(unset)* | Comma-separated bare https origins whose metadata documents are accepted, e.g. `https://chatgpt.com,https://vscode.dev`. Unset → every https origin is admitted and the consent page is the gate. Only origins can be pinned: ChatGPT's per-connector document path is random. An entry that is not a bare origin exits at startup. |
+| `CIMD_ALLOWED_ORIGINS` | *(unset)* | Comma-separated bare https origins whose metadata documents are accepted, e.g. `https://chatgpt.com,https://vscode.dev`. Unset → every https origin is admitted and the consent page is the gate. Only origins can be pinned: An entry that is not a bare origin exits at startup. |
 | `CIMD_ALLOW_PRIVATE_ADDRESSES` | `false` | Local development only. With CIMD enabled, permits HTTP and private addresses for the OIDC fetcher, including client key sets, and skips DNS pinning. The hub warns at startup. Leave this off in production. With CIMD disabled, the OIDC fetcher always enforces the public address checks. |
 | `DCR_MAX_CLIENTS` | `500` | Ceiling on stored dynamic registrations. When it is reached the hub evicts the oldest never-approved ones; if every registration under the ceiling has been approved, a new registration is refused rather than a working connector being dropped. Only applies to dynamic registration — metadata documents are never stored. Independently of this, never-approved registrations are capped at 100 (the oldest are evicted first), so an open `/register` cannot grow the state file without bound. |
 | `DCR_PENDING_TTL_HOURS` | `24` | How long a registration may sit without ever being approved before it is removed. Opening the authorization page counts as use and starts the window again, so a slow login is not cut short. |
@@ -59,7 +74,7 @@ Only relevant with `type: "docker"` entries — see [sandboxing](/guide/sandboxi
 |---|---|---|
 | `DOCKER_HOST` | *(required with Docker servers)* | The **policy proxy's** socket, e.g. `unix:///run/proxy/docker.sock`. Missing values and direct `/var/run/docker.sock` access fail closed; other endpoints must pass the versioned proxy handshake. |
 
-The proxy image (`ghcr.io/ni-c/mcp-hub-docker-proxy`) reads its own set:
+The proxy image (`ghcr.io/cododel/mcp-hub-docker-proxy`) reads its own set:
 
 | Variable | Default | Description |
 |---|---|---|
@@ -174,7 +189,7 @@ HTTP timeouts — is HTTP-only and ignored. The call
 timeouts (`MCP_CALL_TIMEOUT_MS` and friends) apply, since they belong to the
 proxying path.
 
-## Full Compose example
+## File-based Compose environment
 
 ```yaml
 environment:

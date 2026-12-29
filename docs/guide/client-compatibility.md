@@ -4,7 +4,10 @@ mcp-hub speaks Streamable HTTP behind OAuth 2.1 — and, since 0.6.0, behind
 admin-minted API tokens for clients that cannot do OAuth. This page says, per
 client, which path to use and which quirks to expect.
 
-The ecosystem falls into three camps.
+The Dokploy template enables inbound CIMD for `https://chatgpt.com`.
+The compatibility notes below include other deployment modes. A client
+requiring DCR or a different CIMD origin needs a matching client policy
+and ingress routes. Managed MCP routes require a hub OAuth access token.
 
 ## Camp 1 — OAuth clients (use the normal flow)
 
@@ -31,7 +34,7 @@ below say which one that is where it matters.
 | **Kimi Code CLI** | `kimi mcp add --transport http --auth oauth <name> <url>`; re-registers with a fresh random loopback port per flow, which the hub accepts. |
 | **VS Code (GitHub Copilot)** | `type: "http"` in `.vscode/mcp.json`; OAuth automatic. Recent builds identify themselves with the metadata document at `https://vscode.dev/oauth/client-metadata.json`; older ones register dynamically. Either way the redirects are `http://127.0.0.1:33418` and `https://vscode.dev/redirect`. |
 | **Codex CLI** | Pass the resource when adding the server: `codex mcp add <name> --url <url> --oauth-resource <url>`; builds without that flag need `oauth_resource` written into `config.toml` by hand. Older Codex builds omit the resource on refresh — the hub tolerates that and keeps the binding from the original grant. [Step by step](/guide/clients#codex-cli). |
-| **ChatGPT connectors** | Both paths work (developer mode → custom connector), but the OAuth endpoints have to be filled in by hand. CIMD with `private_key_jwt` is its preferred path and is supported since 0.10.0 — the per-connector document URL is random, so allowlist the origin `https://chatgpt.com`, never an exact URL. On the DCR path the hub plays along with its quirks: public clients get a non-expiring `client_secret` in the response. An approved registration is kept as long as it is used; see the [lifecycle rules](/guide/client-registration#registrations-do-not-accumulate). [Step by step](/guide/clients#chatgpt). |
+| **ChatGPT connectors** | Use the full published resource URL with CIMD. See [managed setup](/guide/clients#chatgpt). |
 | **Copilot Studio / M365 Copilot** | "Dynamic discovery" mode should work since the hub now issues client secrets on registration. Untested — reports welcome. |
 
 ### Which MCP revision a client speaks
@@ -60,7 +63,7 @@ default (`invalid_target`). If you need to serve such a client, set
 [`DEFAULT_RESOURCE`](/reference/environment) — tokens are then bound to that
 one resource instead of rejected. They are never global.
 
-## Camp 2 — API clients (use an API token)
+## Camp 2 — API clients (use an API token) {#camp-2-api-clients-use-an-api-token}
 
 These products connect **server-side** and can only pass static headers — no
 browser, no OAuth. Mint them a long-lived token bound to one resource:

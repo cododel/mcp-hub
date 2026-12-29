@@ -1,6 +1,17 @@
 # HTTP endpoints
 
-Everything mcp-hub serves, and what guards it.
+## Managed web console
+
+| Path | Purpose |
+|---|---|
+| `/setup` | One-time operator enrollment before configuration |
+| `/admin/` | Operator console protected by password and TOTP |
+| `/mcp/<slug>` | Published MCP with a token bound to this resource |
+| `/upstream/callback` | OAuth return to the operator's signed-in browser |
+
+See the [Dokploy route list](https://github.com/cododel/mcp-hub/blob/main/deploy/dokploy/README.md)
+for the discovery and login paths. The following examples describe
+file-based routing. Keep `/hub` and `/health` off the public Dokploy proxy.
 
 ## MCP endpoints
 

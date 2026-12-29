@@ -5,17 +5,14 @@ part of its interface. This page describes the trust model, the controls that
 exist, and the deployment choices that are your responsibility.
 
 The canonical policy lives in
-[SECURITY.md](https://github.com/ni-c/mcp-hub/blob/main/SECURITY.md) in the
+[SECURITY.md](https://github.com/cododel/mcp-hub/blob/main/SECURITY.md) in the
 repository.
 
 ## Reporting a vulnerability
 
-Use [GitHub private vulnerability
-reporting](https://github.com/ni-c/mcp-hub/security/advisories/new). Please do
-not open a public issue for an unpatched vulnerability, and do not include real
-credentials, tokens, hostnames or private configuration in a report.
-
-Only the latest release and the current `main` branch receive security fixes.
+Contact the maintainer privately as described in [SECURITY.md](https://github.com/cododel/mcp-hub/blob/main/SECURITY.md).
+Remove credentials, tokens, private hostnames and configuration from reports.
+The fork provides security fixes on `main`.
 
 ## Trust model
 
@@ -67,9 +64,9 @@ runtime root filesystem read-only.
       exact public HTTPS origin
 - [ ] `TRUSTED_PROXIES` set to proxy addresses that **overwrite** forwarded
       headers ([details below](#trusted-proxies))
-- [ ] `PASSWORD_HASH` rather than a plain-text `PASSWORD`
-- [ ] [Two-factor login](/guide/two-factor) on (`TWO_FACTOR=totp`), with the
-      `TOTP_SECRET` kept apart from the password
+- [ ] Enroll the operator through HTTPS `/setup` and protect `/data/operator.json`.
+      For environment-based login use `PASSWORD_HASH`, `TWO_FACTOR=totp`
+      and a separate `TOTP_SECRET`.
 - [ ] `/data` on a persistent, private volume
 - [ ] `RESOURCE_BOUND_TOKENS` left at its default (`true`) — the migration
       mode is not still switched off
@@ -94,17 +91,17 @@ runtime root filesystem read-only.
 
 ## Authentication and authorization
 
-**One password.** There are no user accounts. Anyone who knows the password can
-approve a client and reach every server the hub exposes. Use a strong one and
-store the bcrypt hash, not the plain text.
+**Operator access.** The hub has a single operator. The web console
+requires a password and TOTP. Protect both the authenticator and the
+persistent data volume. For environment-based login use a bcrypt hash.
 
-**An optional second factor.** With `TWO_FACTOR=totp` every sign-in needs a
+**Two-factor login.** Web enrollment and `TWO_FACTOR=totp` require a
 one-time code from an authenticator app as well, and refresh tokens, codes and
 sessions from sign-ins without one are refused while it is on. A wrong code
 after a correct password pauses further attempts, and a code works once. See
 [two-factor login](/guide/two-factor).
 
-**No password means no login, not an open one.** With neither a non-empty
+**Environment-based login.** With neither a non-empty
 `PASSWORD` nor a bcrypt `PASSWORD_HASH` configured the hub starts and serves
 `/livez` and the discovery documents, but the sign-in page answers `503` with
 the reason and every login attempt is refused — the startup log carries the
@@ -280,9 +277,9 @@ Admin-minted API tokens are the exception and stay signed JWTs: they are for
 clients that cannot do OAuth at all, and only their record is stored, which is
 what `tokens revoke` deletes.
 
-Nothing an attacker could present is written to `state.json`. Tokens are keyed
-and stored by hash, so read access to the file does not yield a usable
-credential.
+Inbound token hashes do not protect the rest of `state.json`. Treat the
+whole file as secret. It also holds usable upstream credentials and the
+cookie signing secret.
 
 **Revocation takes effect at once.** `mcp-hub-admin clients revoke <id>` removes
 the approval and every refresh token, and the next request carrying an
@@ -470,16 +467,12 @@ cleaned up and restart delayed by the normal supervisor backoff.
 
 ## Supply chain
 
-Base images and GitHub Actions are pinned by digest or commit SHA. Every push
-is gated by CodeQL, a required Trivy secret scan and Trivy image scans
-(`HIGH`/`CRITICAL`, failing the build) before an image is published; images
-carry an SBOM and `mode=max` provenance.
-npm releases are published through Trusted Publishing (OIDC) with provenance
-attestation. The registry publisher is version- and checksum-pinned. Release
-tags must match `package.json` and point to a commit reachable from `main`.
-Dependabot tracks npm, Docker and Actions dependencies weekly; only patch
-updates to direct development dependencies are eligible for automatic merge.
+CI checks the pinned Bun image in both Dockerfiles and runs CodeQL,
+secret scanning, tests and a dependency audit. Trivy blocks fixable HIGH
+and CRITICAL findings in the gateway and Docker proxy images. Release
+builds attach SBOM and provenance attestations. The publish job checks
+them and records the image digest before updating `deploy/production`.
 
-The runtime image replaces the bundled npm with a current version and patches
-the two vendored packages that still ship known-vulnerable releases, so a scan
-of the published image reports no fixable HIGH or CRITICAL findings.
+Dependabot checks Bun dependencies in the root and docs, Docker images
+and GitHub Actions weekly. The fork publishes container images through
+[CI](https://github.com/cododel/mcp-hub/actions/workflows/ci.yml).

@@ -1,6 +1,10 @@
 # Two-factor login
 
-By default the hub's login asks for one thing, the operator password. With
+The [web console](/guide/getting-started) always requires a password and
+an authenticator code. Enroll through `/setup` and manage the factors in
+**Account**. The following setup instructions cover environment-based login.
+
+In that mode the hub's login asks for one thing, the operator password. With
 `TWO_FACTOR=totp` it asks for a second one as well: the six-digit code an
 authenticator app shows for the hub (TOTP, [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238)).
 Every connector you add, in any client, sends you through that login, so a

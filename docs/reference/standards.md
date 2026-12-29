@@ -17,7 +17,7 @@ The same four ways in and out — with one gap in each direction, named below.
 | **Dynamic registration** ([RFC 7591](https://www.rfc-editor.org/rfc/rfc7591)) | `POST /register`, on by default | `oauth.mode: "dcr"` |
 | **Registration management** ([RFC 7592](https://www.rfc-editor.org/rfc/rfc7592)) | `GET`/`PUT`/`DELETE /register/<client_id>` | the hub deletes its own registration on `upstream logout` |
 | **Client ID Metadata Documents** | a client uses its document URL as `client_id` | `oauth.mode: "cimd"`, one document per upstream |
-| **Bearer token, no OAuth** | [API tokens](/guide/clients#api-tokens) minted by the operator | a static `Authorization` header |
+| **Bearer token, no OAuth** | [API tokens](/guide/deployment#api-tokens) minted by the operator | a static `Authorization` header |
 
 CIMD is
 [`draft-ietf-oauth-client-id-metadata-document-00`](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-00),
@@ -78,7 +78,7 @@ Named explicitly, so you do not have to find out by trying:
 | | |
 |---|---|
 | **Revoking somebody else's tokens** | `/revoke` revokes the one access or refresh token the client presents (RFC 7009). To withdraw *every* token of a client at once, use `mcp-hub-admin clients revoke`, which sets a marker the verifier checks. |
-| **`client_credentials` inbound** | The hub issues tokens to a person who approved a client, not to a machine identity. Use an [API token](/guide/clients#api-tokens) for that. |
+| **`client_credentials` inbound** | The hub issues tokens to a person who approved a client, not to a machine identity. Use an [API token](/guide/deployment#api-tokens) for that. |
 | **Device authorization grant** ([RFC 8628](https://www.rfc-editor.org/rfc/rfc8628)) | Neither direction. |
 | **`private_key_jwt` for dynamically registered clients** | Inbound it is accepted only from metadata-document clients. A DCR client uses its secret. |
 | **DPoP** ([RFC 9449](https://www.rfc-editor.org/rfc/rfc9449)), **mTLS** ([RFC 8705](https://www.rfc-editor.org/rfc/rfc8705)), **PAR** ([RFC 9126](https://www.rfc-editor.org/rfc/rfc9126)), **token introspection** ([RFC 7662](https://www.rfc-editor.org/rfc/rfc7662)), **token exchange** ([RFC 8693](https://www.rfc-editor.org/rfc/rfc8693)), `client_secret_jwt` | None of them, in either direction. |

@@ -5,7 +5,7 @@
  * The excerpts are copied into this file rather than read from disk, so the
  * server has no filesystem access at all and answers identically wherever it
  * runs. They are condensed — the canonical text lives at
- * https://mcp-hub.ni-c.de and is what a reader should end up at.
+ * https://github.com/cododel/mcp-hub/tree/main/docs and is what a reader should end up at.
  *
  * This one exists so the demo has something worth *asking* about: pointed at
  * a chat playground, the model can answer questions about mcp-hub using these
@@ -22,7 +22,7 @@ const DOCS = [
   {
     id: 'what-is-mcp-hub',
     title: 'What is mcp-hub?',
-    url: 'https://mcp-hub.ni-c.de/guide/',
+    url: 'https://github.com/cododel/mcp-hub/blob/main/docs/guide/index.md',
     keywords: ['overview', 'introduction', 'purpose', 'stdio', 'streamable http'],
     body: [
       'mcp-hub serves many Model Context Protocol servers from one container, published over HTTPS for ChatGPT connectors, Claude (Web and Code), Mistral Le Chat, Cursor and any other Streamable-HTTP MCP client.',
@@ -33,7 +33,7 @@ const DOCS = [
   {
     id: 'routing',
     title: 'Path-based routing and the /hub aggregate',
-    url: 'https://mcp-hub.ni-c.de/guide/architecture',
+    url: 'https://github.com/cododel/mcp-hub/blob/main/docs/guide/architecture.md',
     keywords: ['routing', 'paths', 'endpoint', 'aggregate', 'meta-tools', 'hub'],
     body: [
       'Every configured server gets its own endpoint at /<name>/mcp, so a client that wants exactly one server connects to exactly that one.',
@@ -44,7 +44,7 @@ const DOCS = [
   {
     id: 'on-demand',
     title: 'On-demand servers and idle sleep',
-    url: 'https://mcp-hub.ni-c.de/guide/on-demand',
+    url: 'https://github.com/cododel/mcp-hub/blob/main/docs/guide/on-demand.md',
     keywords: ['on-demand', 'idle', 'sleep', 'wake', 'tool cache', 'memory'],
     body: [
       'Local servers — stdio children and Docker sandboxes — do not run around the clock. The hub starts them when they are used and puts them back to sleep after 60 minutes of inactivity. That is what makes a dozen servers affordable on a Raspberry Pi.',
@@ -55,7 +55,7 @@ const DOCS = [
   {
     id: 'auth',
     title: 'OAuth 2.1, API tokens and resource binding',
-    url: 'https://mcp-hub.ni-c.de/guide/security',
+    url: 'https://github.com/cododel/mcp-hub/blob/main/docs/guide/security.md',
     keywords: ['oauth', 'authorization', 'token', 'password', 'resource', 'cimd', 'login'],
     body: [
       'The hub is its own OAuth 2.1 authorization server, protected by a single password. Clients that can do OAuth — ChatGPT, Claude, the inspectors — register themselves and run the normal flow.',
@@ -66,7 +66,7 @@ const DOCS = [
   {
     id: 'sandboxing',
     title: 'Sandboxing untrusted servers',
-    url: 'https://mcp-hub.ni-c.de/guide/sandboxing',
+    url: 'https://github.com/cododel/mcp-hub/blob/main/docs/guide/sandboxing.md',
     keywords: ['sandbox', 'docker', 'untrusted', 'isolation', 'policy proxy'],
     body: [
       'mcp-hub is an authorization gateway, not a sandbox. Every stdio server in the hub container runs as the same operating-system user as the hub, and can read what the hub can read.',
@@ -77,7 +77,7 @@ const DOCS = [
   {
     id: 'configuration',
     title: 'Configuring servers in mcp.json',
-    url: 'https://mcp-hub.ni-c.de/guide/configuration',
+    url: 'https://github.com/cododel/mcp-hub/blob/main/docs/guide/configuration.md',
     keywords: ['config', 'mcp.json', 'mcpservers', 'env', 'secrets', 'hot reload'],
     body: [
       'The config file is the same mcpServers object Claude Code uses, so an existing configuration can be moved over unchanged.',
@@ -89,7 +89,7 @@ const DOCS = [
   {
     id: 'clients',
     title: 'Connecting clients',
-    url: 'https://mcp-hub.ni-c.de/guide/clients',
+    url: 'https://github.com/cododel/mcp-hub/blob/main/docs/guide/clients.md',
     keywords: ['claude', 'chatgpt', 'cursor', 'connector', 'client', 'inspector'],
     body: [
       'A hosted client is pointed at https://your-host/hub (or at one server endpoint) and takes itself through the OAuth flow; the password is the only thing you type.',

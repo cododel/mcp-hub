@@ -1,25 +1,13 @@
 # Client registration
 
-Before a client can ask you for an authorization code it needs a `client_id`.
-mcp-hub accepts two ways of getting one, and prefers the newer of them.
+The supplied web console examples accept **Client ID Metadata Documents**
+(CIMD) from `https://chatgpt.com`. They do not enable inbound dynamic
+registration. An upstream can still use dynamic registration independently.
 
-**Client ID Metadata Documents (CIMD)** are the mechanism the MCP specification
-now recommends. The client publishes a JSON document at a stable HTTPS URL and
-uses that URL as its `client_id`; the hub fetches the document and reads the
-client's name and redirect URIs out of it. Nothing is registered, nothing is
-stored, nothing expires.
-
-**Dynamic client registration (DCR, [RFC 7591](https://datatracker.ietf.org/doc/html/rfc7591))**
-is the older mechanism: the client `POST`s its metadata to `/register` and the
-hub hands back a generated `client_id`. The MCP specification deprecated it in
-the 2026-07-28 revision, but every client written against an earlier revision —
-Claude Code, Cursor, Codex CLI — still uses it, so the hub keeps it on.
-
-A spec-compliant client picks between them on its own, using the priority the
-[specification defines](https://modelcontextprotocol.io/specification/draft/basic/authorization/client-registration):
-credentials it was pre-configured with, then CIMD, then DCR. The hub advertises
-both, so a client that supports CIMD uses CIMD and a client that does not falls
-back without anyone having to configure anything.
+The server also supports **dynamic client registration** (DCR,
+[RFC 7591](https://datatracker.ietf.org/doc/html/rfc7591)). The examples
+below describe installations with both methods enabled. The public proxy
+must expose the endpoints required by the selected methods.
 
 ## What the hub advertises
 
@@ -303,7 +291,7 @@ from every lifecycle rule above. Nothing removes it but
 `mcp-hub-admin clients delete`.
 
 If the client can only send a bearer token and cannot do OAuth at all, an
-[API token](/guide/clients#api-tokens) is the smaller tool for the job.
+[API token](/guide/deployment#api-tokens) is the smaller tool for the job.
 
 ## Admission policy
 

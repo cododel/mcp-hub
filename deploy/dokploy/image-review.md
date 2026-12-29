@@ -1,4 +1,6 @@
-# Staging image review
+# Historical staging image review
+
+The staging stack has been retired. This record applies only to the image below. Use the CI scan for each production digest.
 
 This assessment applies to the single-operator HTTP configuration in this directory and the synthetic Node writer. The reviewed gateway commit is `c99fe0d`, linux/amd64 manifest `sha256:f22a0ce26a0d882c91a8e5d1751320d6b9fe7b0ae13e3f4035ba8416e7bc9dc8`. The November 27, 2026 Trivy database reported 2 Critical and 119 High Debian package matches, covering 43 distinct High advisories. None of these package rows included a fixed Bookworm version. The scanned Node package and uv binary results contained zero Critical/High matches.
 

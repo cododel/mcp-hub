@@ -1,7 +1,8 @@
 # Architecture
 
-What actually happens between an HTTP request arriving and a tool result going
-back out.
+The diagrams cover the file-based gateway. In [managed mode](/guide/getting-started)
+the web console maintains a private registry and publishes `/mcp/<slug>`
+for each server. The aggregate `/hub` route is disabled.
 
 ## One process, four parts
 

@@ -14,8 +14,8 @@ docker build -t mcp-hub:e2e .
 MCPHUB_E2E_TIERS=docker MCPHUB_EXPECT_DOCKER=1 bun --bun run test:e2e
 ```
 
-`bun --bun run test` is untouched by all of this. That one is the pull-request gate and
-stays fast; this one runs nightly and before a release.
+The fast suite runs separately. CI calls the in-process and process tiers
+through `e2e.yml` and runs Docker E2E in the native container jobs.
 
 ## Why it exists
 

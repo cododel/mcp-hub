@@ -4,7 +4,9 @@ mcp-hub serves many [Model Context Protocol](https://modelcontextprotocol.io)
 servers from **one container**, published over HTTPS for ChatGPT connectors,
 Claude (Web and Code), Mistral Le Chat, Cursor and any other Streamable-HTTP
 MCP client — behind a built-in OAuth 2.1 authorization server protected by a
-single password, with API tokens for clients that cannot do OAuth.
+password and, for web enrollment, a mandatory authenticator code.
+See [Getting started](/guide/getting-started) for the managed web console.
+The examples below cover the file-based gateway.
 
 ## The problem
 

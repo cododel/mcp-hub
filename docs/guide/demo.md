@@ -2,17 +2,18 @@
 
 Before wiring up a real server, a hostname and a certificate, you can run a
 throwaway hub with three fake MCP servers and point an inspector at it. It
-takes one command and shows the parts that are hard to picture from a config
+shows the parts that are hard to picture from a config
 file: the `/hub` aggregate, per-server endpoints, resource-bound tokens and
 idle sleep.
 
-The setup lives in [`demo/`](https://github.com/ni-c/mcp-hub/tree/main/demo)
+The setup lives in [`demo/`](https://github.com/cododel/mcp-hub/tree/main/demo)
 in the repository.
 
 ```sh
-git clone https://github.com/ni-c/mcp-hub.git
+git clone https://github.com/cododel/mcp-hub.git
 cd mcp-hub/demo
-docker compose up -d
+docker build -t mcp-hub:local ..
+docker compose up -d --build
 curl -s localhost:7690/livez
 ```
 
@@ -33,7 +34,7 @@ a visitor does outlasts the request.
 ::: warning Not a deployment template
 The demo publishes its password, speaks plain HTTP, sleeps servers after a
 minute and keeps state in a volume nobody backs up. For a real host use
-[`docker-compose.example.yml`](https://github.com/ni-c/mcp-hub/blob/main/docker-compose.example.yml)
+[`docker-compose.example.yml`](https://github.com/cododel/mcp-hub/blob/main/docker-compose.example.yml)
 and the [deployment guide](/guide/deployment).
 :::
 

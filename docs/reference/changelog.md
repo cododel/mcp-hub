@@ -1,9 +1,8 @@
 # Changelog
 
-Rendered from
-[`CHANGELOG.md`](https://github.com/ni-c/mcp-hub/blob/main/CHANGELOG.md) in the
-repository, which is also the source for the
-[GitHub releases](https://github.com/ni-c/mcp-hub/releases).
+This page includes the inherited [changelog](https://github.com/cododel/mcp-hub/blob/main/CHANGELOG.md).
+For fork releases see the [CI runs](https://github.com/cododel/mcp-hub/actions/workflows/ci.yml)
+and the [generated production manifests](https://github.com/cododel/mcp-hub/commits/deploy/production/).
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).

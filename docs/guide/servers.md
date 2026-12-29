@@ -5,11 +5,9 @@ Claude Code's `mcpServers` format, which is most of them, plus remote upstreams
 over Streamable HTTP. Nothing on this page is required — it is a starting point
 for a config file.
 
-The nineteen below are built and maintained alongside the hub. Their
-documentation carries the hub entry you need, their tool filters line up with the
-hub's own `allowTools` / `denyTools`, and each of them speaks both protocol
-revisions, so the elicitation the hub forwards reaches a person rather than
-stopping at a server that only knows the older one.
+These are third-party projects from the original catalog. They are not
+maintained or bundled by this fork. Check the publisher, runtime and tool
+permissions before adding one. For the web console use an HTTP MCP endpoint.
 
 | Server                                                                 | npm                               | What it reaches                                                                |
 | ---------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------ |
