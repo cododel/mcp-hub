@@ -188,6 +188,7 @@ export class ConsoleConnections {
     this.entries = new Map((doc.connections as Saved[]).map((entry) => [entry.slug, entry]));
     for (const entry of this.entries.values()) this.expected.set(entry.slug, parsed(entry));
     this.validateConfig(parseConfig(JSON.stringify(doc), {}, { expand: false }));
+    this.store.guardManagedCredentials(id => this.activeIds().has(id));
     this.collect();
   }
 
@@ -210,9 +211,22 @@ export class ConsoleConnections {
     return !!entry && !entry.paused && isDeepStrictEqual(this.expected.get(slug), active);
   }
 
+  private readonly replacements = new Map<string, string>();
+
+  private activeIds() {
+    return new Set([
+      ...[...this.entries.values()].map(e => e.oauthId),
+      ...[...this.drafts.values()].map(d => d.entry.oauthId),
+      ...this.replacements.values(),
+    ]);
+  }
+
   private collect(): void {
     for (const [ticket, draft] of this.drafts) if (draft.until <= Date.now()) this.drafts.delete(ticket);
-    const active = new Set([...this.entries.values(), ...[...this.drafts.values()].map((d) => d.entry)].map((s) => s.oauthId));
+    const active = this.activeIds();
+    for (const [state, login] of Object.entries(this.store.listUpstreamLogins())) {
+      if (login.serverName.startsWith('managed-') && !active.has(login.serverName)) this.store.takeUpstreamLogin(state);
+    }
     for (const id of Object.keys(this.store.listUpstreamCredentials())) {
       if (/^managed-[a-f0-9-]{36}$/.test(id) && !active.has(id)) this.store.forgetUpstreamCredentials(id);
     }
@@ -226,6 +240,47 @@ export class ConsoleConnections {
   oauthManagers(): UpstreamAuth[] {
     const entries = [...this.entries.values(), ...[...this.drafts.values()].filter((d) => d.until > Date.now()).map((d) => d.entry)];
     return entries.filter((e) => e.oauth).map((e) => this.manager(e));
+  }
+
+  providerStatus(slug: string) {
+    const entry = this.entries.get(slug);
+    return entry?.oauth ? this.manager(entry).consoleStatus() : undefined;
+  }
+
+  async resetProvider(slug: string, action: 'disconnect' | 'reregister') {
+    const entry = this.entries.get(slug);
+    if (!entry?.oauth || this.replacements.has(slug)) throw new Error('Provider unavailable.');
+    if (action === 'reregister' && entry.oauth.mode !== 'dcr') throw new Error('Dynamic registration required.');
+
+    // Isolate late callbacks and in-flight refreshes from the new credentials.
+    const oauthId = 'managed-' + crypto.randomUUID();
+    const next = { ...entry, oauthId, paused: action === 'disconnect' || entry.paused };
+    const previous = this.manager(entry);
+    this.replacements.set(slug, oauthId);
+    try {
+      let login;
+      if (action === 'reregister') {
+        const auth = this.manager(next);
+        if (entry.oauth.grant === 'authorization_code') {
+          login = await startUpstreamLogin(this.store, auth);
+          if (endpointURL(login.authorizationUrl).protocol !== 'https:') throw new Error('HTTPS required.');
+        } else {
+          await auth.prepare();
+        }
+      }
+      if (this.entries.get(slug) !== entry) throw new Error('Connection changed.');
+      this.write(next);
+      for (const [ticket, draft] of this.drafts) {
+        if (draft.entry.slug === slug) this.drafts.delete(ticket);
+      }
+      // Snapshot the old credentials before collecting them. Remote cleanup is best effort.
+      const cleanup = previous.revokeRemotely(true).catch(() => ['failed']);
+      this.collect();
+      return { ...login, remoteError: (await cleanup).length > 0 };
+    } finally {
+      this.replacements.delete(slug);
+      this.collect();
+    }
   }
 
   async startLogin(slug: string) {

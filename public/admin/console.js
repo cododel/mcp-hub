@@ -128,7 +128,7 @@ function servers(rows, clients) {
         link(s.name, 'server', s.slug),
         code('/mcp/' + s.slug) + ' ' + button('Copy', 'copy', s.slug, 'link'),
         s.paused ? 'Paused' : 'Published',
-        status(s.state),
+        status(s.state) + (s.providerStatus?.warning ? '<br>' + link(s.providerStatus.warning, 'provider', s.slug) : ''),
         clients.filter((c) => c.resources.includes(resource(s.slug))).length,
         s.lastFailure ? link(s.lastFailure.stage.replaceAll('_', ' '), 'activity', s.slug) : '—',
         link('Edit', 'edit', s.slug),
@@ -463,14 +463,23 @@ async function render() {
             );
         }
         if (page === 'provider') {
-          content = head('Upstream authorization', s.name) +
-            card(
-              'Provider',
-              facts([['Upstream', code(s.url)], ['Connection', status(s.state)], ['Grant', esc(s.oauth?.grant)]]) +
-                (s.oauth?.grant === 'authorization_code'
-                  ? button('Connect provider', 'provider', s.slug, 'primary')
-                  : '<p class="muted">This connection uses a non-interactive grant.</p>'),
-            );
+          const p = s.providerStatus;
+          if (!p) throw new Error('OAuth status unavailable. Reload the console.');
+          content = head('Provider access', s.name, link('Server details', 'server', s.slug, 'btn')) +
+            card('OAuth status', facts([
+              ['Upstream', code(s.url)], ['Connection', status(s.state)],
+              ['Registration', esc(s.oauth.mode)], ['Grant', esc(s.oauth.grant)],
+              ['Access token', esc(p.state)],
+              ['Expires (UTC)', p.expiresAt === null ? 'Unknown' : esc(new Date(p.expiresAt).toUTCString())],
+              ['Refresh token', p.hasRefreshToken ? 'Present' : 'None'],
+              ['Automatic renewal', p.automatic ? 'On demand while active' : 'No'],
+            ]) +
+            (p.warning ? '<p role="alert">' + esc(p.warning) + '</p>' : '') +
+            (s.paused ? '<p>Server paused. Resume from Server details to allow traffic.</p>' : '') +
+            '<div class="actions">' +
+            (s.oauth.grant === 'authorization_code' ? button('Connect provider', 'provider', s.slug, 'primary') : '') +
+            (s.oauth.mode === 'dcr' ? button('Re-register client', 'reregister', s.slug) : '') +
+            button('Disconnect provider', 'disconnect', s.slug) + '</div>');
         }
       }
     } else if (['clients', 'client', 'register', 'registration'].includes(page)) {
@@ -543,8 +552,17 @@ async function handleAction(b) {
     }
     return;
   }
-  if (kind === 'provider') {
-    const { authorizationUrl } = await api('servers/' + encodeURIComponent(id) + '/provider', {});
+  if (['provider', 'disconnect', 'reregister'].includes(kind)) {
+    if (kind === 'disconnect' && !await confirmChoice('Pause this server and clear its OAuth session? Configured credentials and client permissions stay saved. Remote revocation is best effort.')) return;
+    if (kind === 'reregister' && !await confirmChoice('Replace the provider registration and clear the old session? Access may require a new sign-in. Remote cleanup is best effort.')) return;
+    const suffix = kind === 'provider' ? '' : '/' + kind;
+    const { authorizationUrl, remoteError } = await api('servers/' + encodeURIComponent(id) + '/provider' + suffix, {});
+    if (!authorizationUrl || remoteError) {
+      await render();
+      if (remoteError) feedback(new Error('Local settings updated. Remote revocation unavailable or incomplete. Review access at the provider.'));
+      else notice(kind === 'disconnect' ? 'Provider disconnected.' : 'Client re-registered.');
+      if (!authorizationUrl || !await confirmChoice('Remote revocation unavailable or incomplete. Continue to sign in with the new registration?')) return;
+    }
     const target = new URL(authorizationUrl);
     if (target.protocol !== 'https:') throw new Error('Provider sign-in requires HTTPS.');
     location.assign(target.href);

@@ -1,0 +1,107 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import express from 'express';
+import request from 'supertest';
+import { connectionApi, consoleApiError } from '../src/console/routes.js';
+import { ConsoleActivity } from '../src/console/activity.js';
+import { Supervisor } from '../src/supervisor.js';
+import { AuthStore } from '../src/auth/store.js';
+import { ConsoleConnections } from '../src/console/connections.js';
+import * as network from '../src/console/network.js';
+import { UpstreamAuth } from '../src/upstream/auth.js';
+
+const dirs: string[] = [];
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const issuer = 'https://provider.example';
+function setup(mode = 'dcr', grant = 'authorization_code') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-test-'));
+  dirs.push(dir);
+  const store = new AuthStore(dir);
+  const file = path.join(dir, 'config.json');
+  const oauth = { mode, grant, scopes: [], ...(mode === 'static' ? { clientId: 'configured', clientSecret: 'fixture' } : {}) };
+  const entry = { name: 'Demo', slug: 'demo', url: issuer + '/mcp', transport: 'http', auth: 'oauth', oauth,
+    oauthId: 'managed-' + crypto.randomUUID(), paused: true, headers: {}, headerNames: [], policies: { read: 'once' } };
+  fs.writeFileSync(file, JSON.stringify({ connections: [entry], mcpServers: {} }));
+  const connections = new ConsoleConnections(file, store, 'https://hub.example');
+  connections.setPaused('demo', false);
+  const [auth] = connections.oauthManagers();
+  const provider = auth.provider();
+  provider.saveTokens({ access_token: 'sample', token_type: 'Bearer', expires_in: 3600 });
+  return { connections, store, auth, provider };
+}
+
+it('warns within 72 hours only for manual renewal and never exposes credentials', () => {
+  const { connections, provider, auth } = setup();
+  const status = connections.providerStatus('demo')!;
+  expect(status.warning).toContain('72 hours');
+  expect(JSON.stringify(status)).not.toContain('sample');
+  expect(auth.consoleStatus(status.expiresAt!).state).toBe('Expired');
+  expect(auth.consoleStatus(status.expiresAt! - 73 * 3600000).warning).toBeNull();
+  provider.saveTokens({ access_token: 'new', refresh_token: 'refresh', token_type: 'Bearer' });
+  expect(connections.providerStatus('demo')).toMatchObject({ expiresAt: null, automatic: true, hasRefreshToken: true, warning: null });
+});
+
+it('disconnects static credentials despite remote failure, blocks late tokens and preserves settings', async () => {
+  const { connections, provider, store, auth } = setup('static');
+  await expect(connections.resetProvider('demo', 'reregister')).rejects.toThrow('Dynamic');
+  const before = connections.get('demo');
+  provider.saveDiscoveryState({ authorizationServerUrl: issuer, authorizationServerMetadata: {
+    issuer, authorization_endpoint: issuer + '/authorize', token_endpoint: issuer + '/token',
+    response_types_supported: ['code'], revocation_endpoint: issuer + '/revoke'
+  } });
+  const send = vi.fn(async (_input: unknown, _init?: RequestInit) => new Response(null, { status: 403 }));
+  vi.spyOn(network, 'managedFetch').mockReturnValue(send);
+  store.saveApproval('client', issuer, 'Example', ['https://hub.example/mcp/demo']);
+  const grant = store.getApproval('client');
+  store.saveUpstreamLogin('pending', { serverName: auth.identity.serverName, expiresAt: 2e9,
+    authorizationServerUrl: issuer, codeVerifier: 'fixture' });
+  expect(await connections.resetProvider('demo', 'disconnect')).toMatchObject({ remoteError: true });
+  expect(new Headers(send.mock.calls[0][1]?.headers).get('authorization')).toMatch(/^Basic /);
+  expect(connections.get('demo')).toEqual({ ...before, paused: true });
+  expect(store.getApproval('client')).toEqual(grant);
+  expect(store.listUpstreamLogins()).toEqual({});
+  expect(() => provider.saveTokens({ access_token: 'late', token_type: 'Bearer' })).toThrow();
+  expect(store.listUpstreamCredentials()).toEqual({});
+});
+
+it.each(['authorization_code', 'client_credentials'])('registers a fresh client for %s and retains the original on failure', async grant => {
+  const { connections, provider, store } = setup('dcr', grant);
+  provider.saveClientInformation({ client_id: 'old' });
+  const before = connections.get('demo');
+  vi.spyOn(UpstreamAuth.prototype, 'discover').mockResolvedValue({
+    fetchedAt: 0, authorizationServerUrl: issuer, authorizationServerMetadata: {
+      issuer, registration_endpoint: issuer + '/register', token_endpoint: issuer + '/token',
+      authorization_endpoint: issuer + '/authorize', response_types_supported: ['code'], code_challenge_methods_supported: ['S256']
+    }
+  });
+  vi.spyOn(network, 'managedFetch').mockReturnValue(async () => new Response(null, { status: 503 }));
+  await expect(connections.resetProvider('demo', 'reregister')).rejects.toThrow();
+  expect(provider.clientInformation()?.client_id).toBe('old');
+  vi.spyOn(network, 'managedFetch').mockReturnValue(async url => Response.json(String(url).endsWith('/register')
+    ? { client_id: 'fresh' } : { access_token: 'machine', token_type: 'Bearer' }));
+  const result = await connections.resetProvider('demo', 'reregister');
+  expect(connections.get('demo')).toEqual(before);
+  expect(Object.values(store.listUpstreamCredentials()).map(r => r.clientId)).toEqual(['fresh']);
+  if (grant === 'authorization_code') expect(new URL(result.authorizationUrl!).searchParams.get('client_id')).toBe('fresh');
+  else expect(connections.providerStatus('demo')).toMatchObject({ automatic: true, state: 'Token stored' });
+});
+
+it('exposes redacted status and disconnects CIMD without allowing dynamic registration', async () => {
+  const { connections } = setup('cimd');
+  const app = express();
+  app.use(connectionApi(connections, new Supervisor(new Map()), new ConsoleActivity(dirs[0]), vi.fn()));
+  app.use(consoleApiError);
+  const http = request(app);
+  const result = await http.get('/servers').expect(200);
+  expect(result.text).not.toContain('sample');
+  expect(result.body[0].providerStatus.warning).toContain('72 hours');
+  await http.post('/servers/demo/provider/reregister').expect(400);
+  await http.post('/servers/demo/provider/disconnect').expect(200, { remoteError: true });
+  expect(connections.providerStatus('demo')?.state).toBe('No token');
+});

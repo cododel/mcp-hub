@@ -803,12 +803,26 @@ export class AuthStore {
     return structuredClone(this.state.upstreamCredentials);
   }
 
+  // Managed connections rotate IDs on disconnect. Reject late login/refresh writes.
+  private managedIdActive?: (id: string) => boolean;
+
+  guardManagedCredentials(active: (id: string) => boolean): void {
+    this.managedIdActive = active;
+  }
+
+  private checkManagedId(id: string): void {
+    if (this.managedIdActive && id.startsWith('managed-') && !this.managedIdActive(id)) {
+      throw new Error('OAuth connection no longer active.');
+    }
+  }
+
   /**
    * Read-modify-write of one upstream's record. The callback runs while the
    * cross-process lock is held, so it must not do I/O — it gets the current
    * record (or undefined) and returns the one to store.
    */
   updateUpstreamCredentials(serverName: string, update: (current: UpstreamCredentials | undefined) => UpstreamCredentials): void {
+    this.checkManagedId(serverName);
     this.mutate(() => {
       this.state.upstreamCredentials[serverName] = update(this.state.upstreamCredentials[serverName]);
     });
@@ -823,6 +837,7 @@ export class AuthStore {
   }
 
   saveUpstreamLogin(state: string, login: UpstreamLogin): void {
+    this.checkManagedId(login.serverName);
     this.mutate(() => {
       this.state.upstreamLogins[state] = login;
     });

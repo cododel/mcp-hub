@@ -49,6 +49,7 @@ export function connectionApi(connections: ConsoleConnections, supervisor: Super
     res.json(
       connections.list().map((server) => ({
         ...server,
+        providerStatus: connections.providerStatus(server.slug),
         state: server.paused ? 'paused' : supervisor.get(server.slug)?.state ?? 'starting',
         lastFailure: activity.read(server.slug).events.find((event) =>
           ['tool_rejected', 'upstream_error', 'connection_test'].includes(event.stage)
@@ -102,6 +103,15 @@ export function connectionApi(connections: ConsoleConnections, supervisor: Super
     }
     activity.record(slug, 'Configuration', 'Server removed');
     res.json({ saved: true });
+  });
+  router.post('/servers/:slug/provider/:action', (req, res, next) => {
+    const { slug, action } = req.params;
+    if (action !== 'disconnect' && action !== 'reregister') return void res.sendStatus(404);
+    if (!allowProviderLogin(res)) return;
+    void connections.resetProvider(slug, action).then(result => {
+      activity.record(slug, 'Configuration', action === 'disconnect' ? 'Provider disconnected' : 'Provider client re-registered');
+      res.json(result);
+    }).catch(next);
   });
   router.post('/servers/:slug/provider', (req, res, next) => {
     if (!allowProviderLogin(res)) return;

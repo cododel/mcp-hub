@@ -307,7 +307,7 @@ export class UpstreamAuthProvider implements OAuthClientProvider {
     this.patch({
       ...stampFrom(stamped, ctx),
       tokens: tokens as unknown as Record<string, unknown>,
-      ...(expiresIn !== undefined ? { accessTokenValidUntil: Math.floor(Date.now() / 1000) + expiresIn } : {})
+      accessTokenValidUntil: expiresIn === undefined ? undefined : Math.floor(Date.now() / 1000) + expiresIn
     });
   }
 
@@ -393,10 +393,14 @@ export class UpstreamAuthProvider implements OAuthClientProvider {
     if (this.identity.oauth.clientAuth !== 'private_key_jwt') return;
     const clientId = this.clientInformation()?.client_id;
     if (!clientId) throw new Error('cannot sign a client assertion before the client_id is known');
+    await this.addAssertion(params, clientId, url);
+  };
+
+  async addAssertion(params: URLSearchParams, clientId: string, url: string | URL): Promise<void> {
     params.set('client_id', clientId);
     params.set('client_assertion_type', 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer');
     params.set('client_assertion', await this.signAssertion(clientId, String(url)));
-  };
+  }
 
   private async signAssertion(clientId: string, audience: string): Promise<string> {
     return new SignJWT({})

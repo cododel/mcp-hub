@@ -110,6 +110,23 @@ export class UpstreamAuth {
     return wellFormedOrUndefined(this.record?.tokens as OAuthTokens | undefined);
   }
 
+  /** Redacted snapshot for the operator console. Renewal runs on demand. */
+  consoleStatus(now = Date.now()) {
+    const record = this.record;
+    const tokens = wellFormedOrUndefined(record?.tokens as OAuthTokens | undefined);
+    const expiresAt = tokens && record?.accessTokenValidUntil !== undefined ? record.accessTokenValidUntil * 1000 : null;
+    const hasRefreshToken = !!tokens?.refresh_token;
+    const automatic = this.identity.oauth.grant === 'client_credentials' || hasRefreshToken;
+    const expired = expiresAt !== null && expiresAt <= now;
+    return {
+      state: !tokens ? 'No token' : expired ? 'Expired' : 'Token stored',
+      expiresAt, hasRefreshToken, automatic,
+      warning: !automatic && expiresAt !== null && expiresAt <= now + 72 * 3600_000
+        ? expired ? 'Token expired. Sign in again.' : 'Token expires within 72 hours. Sign in again.'
+        : null,
+    };
+  }
+
   /** The public key the upstream needs, but only when we sign assertions. */
   private async publicJwkIfNeeded() {
     return this.identity.oauth.clientAuth === 'private_key_jwt' ? await this.provider().publicJwk() : undefined;
@@ -447,7 +464,7 @@ export class UpstreamAuth {
    * dynamic registration, the registration itself (RFC 7592). Neither is
    * offered by the SDK, and neither may stop the local record from going away.
    */
-  async revokeRemotely(): Promise<string[]> {
+  async revokeRemotely(reportUnsupported = false): Promise<string[]> {
     const problems: string[] = [];
     const record = this.record;
     if (!record) return problems;
@@ -455,27 +472,47 @@ export class UpstreamAuth {
     // Declared by RFC 8414 and carried by the SDK's loose metadata schema, but
     // absent from its TypeScript type.
     const revocationEndpoint = (discovery?.authorizationServerMetadata as { revocation_endpoint?: string } | undefined)?.revocation_endpoint;
-    const tokens = record.tokens as OAuthTokens | undefined;
-    if (revocationEndpoint && tokens?.refresh_token) {
+    const tokens = wellFormedOrUndefined(record.tokens as OAuthTokens | undefined);
+    const provider = this.provider();
+    const client = provider.clientInformation();
+    if (reportUnsupported && tokens && !revocationEndpoint) problems.push('No token revocation endpoint.');
+    for (const hint of ['refresh_token', 'access_token'] as const) {
+      const token = tokens?.[hint];
+      if (!revocationEndpoint || !token) continue;
       try {
-        const body = new URLSearchParams({ token: tokens.refresh_token, token_type_hint: 'refresh_token' });
-        if (record.clientId) body.set('client_id', record.clientId);
-        if (record.clientSecret) body.set('client_secret', record.clientSecret);
-        await this.asFetch(new URL(revocationEndpoint), {
+        const body = new URLSearchParams({ token, token_type_hint: hint });
+        const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded' };
+        const method = this.identity.oauth.clientAuth;
+        const tokenEndpoint = discovery?.authorizationServerMetadata?.token_endpoint ?? discovery?.authorizationServerUrl;
+        if (client?.client_secret && (!tokenEndpoint || new URL(tokenEndpoint).origin !== new URL(revocationEndpoint).origin)) {
+          problems.push('Refused to send a client secret to a different origin.');
+          continue;
+        }
+        if (client && method === 'private_key_jwt') {
+          await provider.addAssertion(body, client.client_id, revocationEndpoint);
+        } else if (client?.client_secret && method !== 'client_secret_post') {
+          headers.authorization = 'Basic ' + Buffer.from(`${client.client_id}:${client.client_secret}`).toString('base64');
+        } else if (client) {
+          body.set('client_id', client.client_id);
+          if (client.client_secret) body.set('client_secret', client.client_secret);
+        }
+        const response = await this.asFetch(new URL(revocationEndpoint), {
           method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          headers,
           body: body.toString()
         });
+        if (!response.ok) problems.push(`revocation returned HTTP ${response.status}`);
       } catch (error) {
         problems.push(`token revocation failed: ${(error as Error).message}`);
       }
     }
     if (record.registrationClientUri && record.registrationAccessToken) {
       try {
-        await this.asFetch(new URL(record.registrationClientUri), {
+        const response = await this.asFetch(new URL(record.registrationClientUri), {
           method: 'DELETE',
           headers: { authorization: `Bearer ${record.registrationAccessToken}` }
         });
+        if (!response.ok) problems.push(`registration deletion returned HTTP ${response.status}`);
       } catch (error) {
         problems.push(`registration delete failed: ${(error as Error).message}`);
       }
