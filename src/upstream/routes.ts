@@ -1,3 +1,4 @@
+import { OAuthError } from '@modelcontextprotocol/client';
 import { Router } from 'express';
 import type { Response } from 'express';
 import type { ConsoleConnections } from '../console/connections.js';
@@ -54,6 +55,21 @@ export interface UpstreamRoutesOptions {
 const page = (res: Response, status: number, title: string, body: string): void => {
   res.status(status).type('html').send(renderPage(title, `<form><h1>${escapeHtml(title)}</h1><p>${escapeHtml(body)}</p></form>`));
 };
+
+// Provider descriptions, URIs and arbitrary error codes may contain credentials.
+export function exchangeFailure(error: unknown): string {
+  if (error instanceof OAuthError) {
+    switch (error.code) {
+      case 'invalid_client': return 'Client authentication failed (invalid_client). Check the registration.';
+      case 'invalid_grant': return 'The authorization code was rejected (invalid_grant). Start a new sign-in.';
+      case 'invalid_request': return 'The provider rejected the token request (invalid_request).';
+      case 'invalid_scope': return 'The provider rejected the requested scopes (invalid_scope).';
+      case 'unauthorized_client': return 'This client cannot use this grant (unauthorized_client).';
+      case 'unsupported_grant_type': return 'This grant is unsupported (unsupported_grant_type).';
+    }
+  }
+  return 'The token exchange failed. Check provider availability and start a new sign-in.';
+}
 
 export function createUpstreamRoutes(options: UpstreamRoutesOptions): Router {
   const { store, registry, supervisor, watcher, externalUrl } = options;
@@ -126,9 +142,9 @@ export function createUpstreamRoutes(options: UpstreamRoutesOptions): Router {
     }
     if (typeof query.error === 'string') {
       console.warn(`mcp-hub: upstream login for ${logSafe(login.serverName)} was declined`);
-      // An OAuth error code is a short token; anything else is a page written
-      // by whoever answered as the upstream, and it does not get to write ours.
-      page(res, 400, 'Authorization declined', `The upstream reported "${logSafe(query.error, 80)}". Nothing was changed.`);
+      const allowed = ['access_denied', 'invalid_request', 'invalid_scope', 'unauthorized_client', 'server_error', 'temporarily_unavailable'];
+      const reason = allowed.includes(query.error) ? ` (${query.error})` : '';
+      page(res, 400, 'Authorization declined', `Authorization was declined${reason}. Nothing was changed.`);
       return;
     }
     const code = typeof query.code === 'string' ? query.code : '';
@@ -144,11 +160,9 @@ export function createUpstreamRoutes(options: UpstreamRoutesOptions): Router {
     try {
       await auth.finishLogin(login, code);
     } catch (error) {
-      // Never the response body — an OAuth error can carry a token or an
-      // assertion. The reason goes to the log, the page says only that it failed.
-      const reason = options.consoleConnections ? 'provider exchange failed' : logSafe((error as Error).message);
+      const reason = exchangeFailure(error);
       console.error(`mcp-hub: upstream login for ${logSafe(login.serverName)} failed: ${reason}`);
-      page(res, 400, 'Login failed', 'The upstream refused the exchange. The hub log has the reason.');
+      page(res, 400, 'Login failed', reason);
       return;
     }
     console.log(`mcp-hub: upstream login for ${logSafe(login.serverName)} succeeded`);

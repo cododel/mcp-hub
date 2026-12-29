@@ -382,8 +382,7 @@ export class UpstreamAuthProvider implements OAuthClientProvider {
    *
    * The SDK picks between `client_secret_basic`, `client_secret_post` and
    * `none`; it has no assertion path at all. Providing this hook takes the
-   * decision away from it entirely, which is also why the shared-secret cases
-   * fall through to doing nothing — the SDK's own logic is right for those.
+   * decision away from it entirely. Pass this hook only for private_key_jwt.
    */
   readonly addClientAuthentication = async (
     _headers: Headers,

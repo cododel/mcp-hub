@@ -225,7 +225,11 @@ export class UpstreamAuth {
   async clientInformation(discovery: StoredDiscovery): Promise<OAuthClientInformation> {
     const { oauth } = this.identity;
     if (oauth.mode === 'static') {
-      return { client_id: oauth.clientId!, ...(oauth.clientSecret ? { client_secret: oauth.clientSecret } : {}) };
+      return {
+        client_id: oauth.clientId!,
+        ...(oauth.clientSecret ? { client_secret: oauth.clientSecret } : {}),
+        ...(oauth.clientAuth ? { token_endpoint_auth_method: oauth.clientAuth } : {})
+      };
     }
     const existing = this.record;
     if (existing?.clientId) {
@@ -358,7 +362,7 @@ export class UpstreamAuth {
         clientInformation,
         refreshToken,
         resource,
-        addClientAuthentication: this.provider().addClientAuthentication,
+        addClientAuthentication: this.identity.oauth.clientAuth === 'private_key_jwt' ? this.provider().addClientAuthentication : undefined,
         fetchFn: this.boundAsFetch
       });
       this.provider().saveTokens(tokens, { issuer: issuerOf(discovery) });
@@ -453,7 +457,7 @@ export class UpstreamAuth {
       codeVerifier: login.codeVerifier,
       redirectUri: callbackUrl(this.identity.externalUrl),
       resource: discovery.resourceMetadata?.resource ? new URL(discovery.resourceMetadata.resource) : undefined,
-      addClientAuthentication: this.provider().addClientAuthentication,
+      addClientAuthentication: this.identity.oauth.clientAuth === 'private_key_jwt' ? this.provider().addClientAuthentication : undefined,
       fetchFn: this.boundAsFetch
     });
     this.provider().saveTokens(tokens, { issuer: issuerOf(discovery) });

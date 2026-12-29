@@ -1,3 +1,5 @@
+import { OAuthError } from '@modelcontextprotocol/client';
+import { exchangeFailure } from '../src/upstream/routes.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,12 +21,12 @@ afterEach(() => {
 });
 
 const issuer = 'https://provider.example';
-function setup(mode = 'dcr', grant = 'authorization_code') {
+function setup(mode = 'dcr', grant = 'authorization_code', clientAuth?: string) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-test-'));
   dirs.push(dir);
   const store = new AuthStore(dir);
   const file = path.join(dir, 'config.json');
-  const oauth = { mode, grant, scopes: [], ...(mode === 'static' ? { clientId: 'configured', clientSecret: 'fixture' } : {}) };
+  const oauth = { mode, grant, clientAuth, scopes: [], ...(mode === 'static' ? { clientId: 'configured', clientSecret: 'fixture' } : {}) };
   const entry = { name: 'Demo', slug: 'demo', url: issuer + '/mcp', transport: 'http', auth: 'oauth', oauth,
     oauthId: 'managed-' + crypto.randomUUID(), paused: true, headers: {}, headerNames: [], policies: { read: 'once' } };
   fs.writeFileSync(file, JSON.stringify({ connections: [entry], mcpServers: {} }));
@@ -104,4 +106,53 @@ it('exposes redacted status and disconnects CIMD without allowing dynamic regist
   await http.post('/servers/demo/provider/reregister').expect(400);
   await http.post('/servers/demo/provider/disconnect').expect(200, { remoteError: true });
   expect(connections.providerStatus('demo')?.state).toBe('No token');
+});
+
+it('sends the registered public client ID for both code exchange and refresh', async () => {
+  const { auth, provider } = setup();
+  provider.saveClientInformation({ client_id: 'public-demo' });
+  vi.spyOn(auth, 'discover').mockResolvedValue({
+    fetchedAt: 0, authorizationServerUrl: issuer, authorizationServerMetadata: {
+      issuer, token_endpoint: issuer + '/token', authorization_endpoint: issuer + '/authorize',
+      response_types_supported: ['code'], token_endpoint_auth_methods_supported: ['none']
+    }
+  });
+  const grants: string[] = [];
+  vi.spyOn(network, 'managedFetch').mockReturnValue(async (_, init) => {
+    const body = new URLSearchParams(String(init?.body));
+    if (body.get('client_id') !== 'public-demo') return Response.json({ error: 'invalid_request' }, { status: 400 });
+    expect(body.has('client_secret')).toBe(false);
+    expect(new Headers(init?.headers).has('authorization')).toBe(false);
+    grants.push(body.get('grant_type')!);
+    return Response.json({ access_token: 'fixture', token_type: 'Bearer', refresh_token: 'renew' });
+  });
+  await auth.finishLogin({ serverName: auth.identity.serverName, expiresAt: 2e9, authorizationServerUrl: issuer, codeVerifier: 'fixture' }, 'demo');
+  await auth.prepare({ force: true });
+  expect(grants).toEqual(['authorization_code', 'refresh_token']);
+});
+
+it('only reports known OAuth codes and never provider error details', () => {
+  const detail = 'sensitive-example';
+  expect(exchangeFailure(new OAuthError('invalid_request', detail))).toContain('invalid_request');
+  for (const error of [new OAuthError('invalid_grant', detail), new OAuthError(detail, detail), new Error(detail)]) {
+    expect(exchangeFailure(error)).not.toContain(detail);
+  }
+});
+
+it('honors configured client_secret_post when Basic is also advertised', async () => {
+  const { auth } = setup('static', 'authorization_code', 'client_secret_post');
+  vi.spyOn(auth, 'discover').mockResolvedValue({
+    fetchedAt: 0, authorizationServerUrl: issuer, authorizationServerMetadata: {
+      issuer, token_endpoint: issuer + '/token', authorization_endpoint: issuer + '/authorize',
+      response_types_supported: ['code'], token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post']
+    }
+  });
+  vi.spyOn(network, 'managedFetch').mockReturnValue(async (_, init) => {
+    const body = new URLSearchParams(String(init?.body));
+    expect(body.get('client_id')).toBe('configured');
+    expect(body.has('client_secret')).toBe(true);
+    expect(new Headers(init?.headers).has('authorization')).toBe(false);
+    return Response.json({ access_token: 'fixture', token_type: 'Bearer' });
+  });
+  await auth.finishLogin({ serverName: auth.identity.serverName, expiresAt: 2e9, authorizationServerUrl: issuer, codeVerifier: 'fixture' }, 'demo');
 });
