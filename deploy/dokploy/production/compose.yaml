@@ -26,7 +26,7 @@ services:
     networks:
       upstreams:
         interface_name: mcpprivate
-    image: ghcr.io/cododel/mcp-hub@sha256:0be0ba1d99ce7b3deb7723488be1f70ba1b7b15eb4feb2b78a7550ca7ec8ed80
+    image: ghcr.io/cododel/mcp-hub@sha256:b2825954feb58cb08cb6612ef5a6d28e6e1c4ec2e3fb6c3ef1cbe119b49d6595
 networks:
   upstreams:
     external: true
