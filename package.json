@@ -14,7 +14,7 @@
     "claude"
   ],
   "type": "module",
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "license": "MIT",
   "author": "Willi Thiel <github@willithiel.net>",
   "repository": {
@@ -24,7 +24,7 @@
   "homepage": "https://github.com/cododel/mcp-hub",
   "funding": "https://github.com/sponsors/ni-c",
   "engines": {
-    "bun": "1.4.5"
+    "bun": "1.5.0"
   },
   "main": "dist/index.js",
   "bin": {
