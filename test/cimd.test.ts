@@ -386,6 +386,14 @@ describe('the guarded transport', () => {
     await expect(get('/jwks.json')).rejects.toThrow('Zstandard HTTP content encoding is disabled');
   });
 
+  it('rejects a status outside the Fetch response range without escaping the promise', async () => {
+    respond = res => {
+      res.writeHead(600);
+      res.end();
+    };
+    await expect(get('/invalid')).rejects.toThrow('Invalid upstream HTTP response');
+  });
+
   it('refuses a redirect rather than following it', async () => {
     respond = res => {
       res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data/' });

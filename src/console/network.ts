@@ -5,7 +5,7 @@ import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import { Readable } from 'node:stream';
-import { isPrivateAddress } from '../auth/address.js';
+import { isPublicDestination } from '../auth/address.js';
 import { pinnedLookup } from '../auth/pinned-fetch.js';
 
 export function endpointURL(value: string): URL {
@@ -46,9 +46,7 @@ async function vettedAddress(url: URL, allowDocker: boolean): Promise<string> {
   if (
     !addresses.length || !addresses.every((address) => {
       if (internal) return allowDocker && dockerPeer(address);
-      if (url.protocol !== 'https:' || isPrivateAddress(address)) return false;
-      if (net.isIPv6(address)) return /^[23]/i.test(address) && !/^2001:(?:0*:|db8:)/i.test(address);
-      return true;
+      return url.protocol === 'https:' && isPublicDestination(address);
     })
   ) throw new Error('Destination is outside the permitted MCP networks.');
   return addresses[0]!;

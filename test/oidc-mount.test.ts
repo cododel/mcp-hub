@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import dns from 'node:dns/promises';
+import type { LookupAddress } from 'node:dns';
+import { runInNewContext } from 'node:vm';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -8,8 +11,9 @@ import express from 'express';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type { Express } from 'express';
 import request from 'supertest';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as pinned from '../src/auth/pinned-fetch.js';
 import { CimdResolver } from '../src/auth/cimd.js';
 import { mountOidcProvider } from '../src/auth/oidc/mount.js';
 import { requireBearerAuth } from '@modelcontextprotocol/express';
@@ -25,6 +29,7 @@ const REDIRECT_URI = 'https://claude.ai/api/mcp/auth_callback';
 let tmpDir: string;
 let store: AuthStore;
 let app: Express;
+let mountedProvider: ReturnType<typeof buildOidcProvider>;
 
 const PASSWORD = 'test-password';
 
@@ -98,6 +103,7 @@ beforeEach(() => {
     defaultResource: new URL('/hub', EXTERNAL_URL),
     interactionPath: '/interaction'
   });
+  mountedProvider = provider;
   app.use(createOidcInteractionRoutes({ provider, store, externalUrl: EXTERNAL_URL, password: PASSWORD }));
 
   mountOidcProvider(app, provider, store, {
@@ -118,6 +124,51 @@ beforeEach(() => {
 
 afterEach(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+describe('outbound OIDC requests', () => {
+  it.each(['cimd', 'dcr'])('guards the provider fetch hook with %s registration', async mechanism => {
+    // Exercise the installed provider through the same helper which emits the
+    // undici warning on Bun. Replace both network transports at the boundary.
+    const helper = 'oidc-provider/lib/helpers/fetch_request.js';
+    const { default: fetchRequest } = await import(helper);
+    const provider = buildOidcProvider(store, {
+      externalUrl: EXTERNAL_URL,
+      allowDynamicRegistration: mechanism === 'dcr',
+      cimd: mechanism === 'cimd' ? new CimdResolver() : undefined
+    });
+    const get = (url: string) => fetchRequest(provider, url, { method: 'GET' });
+    const resolver: { lookup: (name: string, options: { all: true }) => Promise<LookupAddress[]> } = dns;
+    const lookup = vi.spyOn(resolver, 'lookup');
+    const native = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unguarded fetch'));
+    const transport = vi.spyOn(pinned, 'guardedRequest').mockResolvedValue(new Response('{}'));
+    try {
+      await expect(get('http://client.example/keys')).rejects.toThrow(/not https/);
+      await expect(get('https://user@client.example/keys')).rejects.toThrow(/credentials/);
+      for (const host of [
+        '127.0.0.1', '192.31.196.1', '192.52.193.1', '192.175.48.1', '[::1]', '[2::1]', '[fe90::1]',
+        '[2001:db8::1]', '[3fff::2]', '[ff02::1]'
+      ]) {
+        await expect(get('https://' + host + '/keys')).rejects.toThrow(/private address/);
+      }
+      expect(lookup).not.toHaveBeenCalled();
+      lookup.mockResolvedValueOnce([]);
+      await expect(get('https://client.example/keys')).rejects.toThrow(/no addresses/);
+      const address = { address: '93.184.216.34', family: 4 };
+      lookup.mockResolvedValueOnce([address, { address: '10.0.0.1', family: 4 }]);
+      await expect(get('https://client.example/keys')).rejects.toThrow(/private address/);
+      expect(transport).not.toHaveBeenCalled();
+      lookup.mockResolvedValueOnce([address]);
+      expect((await get('https://client.example/keys')).status).toBe(200);
+      expect(transport).toHaveBeenCalledWith(new URL('https://client.example/keys'),
+        expect.objectContaining({ pinnedAddress: address.address, maxBytes: 64 * 1024, timeoutMs: 5000 }));
+      expect(native).not.toHaveBeenCalled();
+    } finally {
+      transport.mockRestore();
+      native.mockRestore();
+      lookup.mockRestore();
+    }
+  });
 });
 
 describe('the mount boundary', () => {
@@ -413,6 +464,32 @@ describe('client ID metadata documents and private_key_jwt', () => {
     expect(cimdStore.getClient(CLIENT_ID)).toBeUndefined();
   });
 
+  it('never copies client metadata, URL parameters or OAuth inputs to logs', async () => {
+    const clientId = CLIENT_ID + '?marker=client-sensitive';
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      serve(clientId, {
+        client_id: clientId, client_name: 'sensitive-name', redirect_uris: [REDIRECT_URI],
+        grant_types: ['authorization_code'], response_types: ['code'], token_endpoint_auth_method: 'none'
+      });
+      await authorize(cimdApp, clientId, { state: 'sensitive-state' });
+      const rejected = CLIENT_ID + '?marker=refused-sensitive';
+      serve(rejected, {
+        client_id: rejected, client_name: 'unknown', redirect_uris: ['http://client.example/reject?private=sensitive']
+      });
+      await request(cimdApp).get('/authorize').query({ client_id: rejected, response_type: 'code', redirect_uri: REDIRECT_URI }).expect(400);
+      const output = JSON.stringify([log.mock.calls, warn.mock.calls]);
+      expect(output).toContain('invalid_metadata');
+      expect(output).toContain('oauth.authorization.failed');
+      expect(output).not.toContain('sensitive');
+      expect(output).not.toContain(CLIENT_ID);
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   it('refuses an https client_id the hub resolver rejected, without fetching again', async () => {
     // Nothing served, so the document 404s and the resolver says no. The
     // library must not then try its own fetch: allowFetch refuses.
@@ -550,6 +627,41 @@ async function reachInteraction(agent: ReturnType<typeof request.agent>, clientI
 }
 
 describe('the login and consent pages', () => {
+  it('permits just the submit guard and blocks duplicate submissions until the browser restores the page', async () => {
+    const agent = request.agent(app);
+    const first = await reachInteraction(agent, await registerClientId());
+    await signIn(agent, /name="request" value="([^"]+)"/.exec(first.page.text)![1]);
+    const second = await reachInteraction(agent, await registerClientId());
+    expect(second.page.text).toContain('value="deny"');
+    for (const { page } of [first, second]) {
+      const script = /<script>([\s\S]+?)<\/script>/.exec(page.text)![1];
+      const hash = crypto.createHash('sha256').update(script).digest('base64');
+      expect(page.headers['content-security-policy']).toContain(`script-src 'sha256-${hash}';`);
+      const attrs = new Map<string, string>();
+      const status = { textContent: '' };
+      const events: Record<string, (event?: unknown) => void> = {};
+      const addEventListener = (name: string, fn: () => void) => { events[name] = fn; };
+      const form = {
+        addEventListener, hasAttribute: attrs.has.bind(attrs), setAttribute: attrs.set.bind(attrs),
+        removeAttribute: attrs.delete.bind(attrs), querySelector: () => status, querySelectorAll: () => [button]
+      };
+      const button = { setAttribute: form.setAttribute, removeAttribute: form.removeAttribute, disabled: false };
+      runInNewContext(script, { window: { addEventListener }, document: { querySelector: () => form } });
+      const preventDefault = vi.fn();
+      events.submit({ preventDefault });
+      expect(preventDefault).not.toHaveBeenCalled();
+      expect(status.textContent).toBe('Submitting…');
+      expect(button.disabled).toBe(false);
+      expect(attrs.get('aria-busy')).toBe('true');
+      events.submit({ preventDefault });
+      expect(preventDefault).toHaveBeenCalledOnce();
+      events.pageshow();
+      expect(status.textContent).toBe('');
+      events.submit({ preventDefault });
+      expect(preventDefault).toHaveBeenCalledOnce();
+    }
+  });
+
   it('refuses a wrong password and says so on the same form', async () => {
     const clientId = await registerClientId();
     const agent = request.agent(app);
@@ -561,6 +673,35 @@ describe('the login and consent pages', () => {
     expect(wrong.text).toContain('Wrong password');
     // The retry form has to reach the same interaction.
     expect(wrong.text).toContain(`value="${uid}"`);
+  });
+
+  it('blocks overlapping login posts and accepts only the first saved form before resume', async () => {
+    const agent = request.agent(app);
+    const { page, path: url } = await reachInteraction(agent, await registerClientId());
+    const uid = /name="request" value="([^"]+)"/.exec(page.text)![1];
+    const post = () => agent.post(url + 'login').type('form').send({ request: uid, password: PASSWORD });
+    const finish = mountedProvider.interactionFinished.bind(mountedProvider);
+    let overlapping: request.Response | undefined;
+    const save = vi.spyOn(store, 'saveApproval');
+    const submit = vi.spyOn(mountedProvider, 'interactionFinished').mockImplementationOnce(async (...args) => {
+      overlapping = await post();
+      return finish(...args);
+    });
+    try {
+      const first = await post().expect(303);
+      expect(overlapping?.status).toBe(409);
+      expect(overlapping?.text).toContain('Authorization request in progress');
+      const duplicate = await post().expect(409);
+      expect(duplicate.text).toContain('Authorization request already submitted');
+      expect(duplicate.headers.location).toBeUndefined();
+      expect(save).toHaveBeenCalledOnce();
+      expect(submit).toHaveBeenCalledOnce();
+      const callback = await agent.get(toPath(first.headers.location));
+      expect(callback.headers.location).toContain('code=');
+    } finally {
+      submit.mockRestore();
+      save.mockRestore();
+    }
   });
 
   it('sets the session cookie the upstream callback reads', async () => {
@@ -628,10 +769,45 @@ describe('the login and consent pages', () => {
     expect(store.getApproval(second)).toBeDefined();
   });
 
-  it('tells the operator plainly when the window was left open too long', async () => {
+  it('distinguishes a missing cookie from a known timeout', async () => {
     const res = await request(app).get('/interaction/not-a-real-interaction');
     expect(res.status).toBe(400);
-    expect(res.text).toContain('expired');
+    expect(res.text).toContain('<h1>Authorization session cookie is missing</h1>');
+    expect(res.text).not.toContain('Authorization request expired');
+    expect(res.text).toContain('MCP Hub reference');
+    expect(res.headers['x-frame-options']).toBe('DENY');
+    expect(res.headers['content-security-policy']).toContain("default-src 'none'");
+    const json = await request(app).get('/authorize/not-a-real-interaction').set('Accept', 'application/json').expect(400);
+    expect(json.body.error).toBe('invalid_request');
+  });
+
+  it('distinguishes invalid forms, provider faults and lost session data', async () => {
+    const agent = request.agent(app);
+    const clientId = await registerClientId();
+    const { page, path: url } = await reachInteraction(agent, clientId);
+    const uid = /name="request" value="([^"]+)"/.exec(page.text)![1];
+    const oversized = await agent.post(url + 'login').type('form').send({ request: 'x'.repeat(110_000) }).expect(413);
+    expect(oversized.text).toContain('Invalid authorization request');
+    const invalid = await agent.post(url + 'login').type('form').send({ password: PASSWORD, request: 'wrong' }).expect(400);
+    expect(invalid.text).toContain('Invalid authorization request');
+    expect(store.getApproval(clientId)).toBeUndefined();
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const lookup = vi.spyOn(store, 'oidcFind').mockImplementationOnce(() => { throw new Error('sensitive failure details'); });
+    try {
+      const failure = await agent.get(url).expect(500);
+      expect(failure.text).toContain('Authorization could not be completed');
+      expect(failure.text).not.toContain('sensitive failure details');
+      expect(JSON.stringify(log.mock.calls)).not.toContain('sensitive failure details');
+      expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({ reason: 'internal_error', stage: 'interaction' });
+    } finally {
+      lookup.mockRestore();
+      log.mockRestore();
+    }
+    store.oidcDestroy('Interaction', uid);
+    const lost = await agent.get(url).expect(400);
+    expect(lost.text).toContain('Sign-in session is no longer available');
+    expect(lost.text).not.toContain('already processed');
   });
 
   it('blocks after repeated wrong passwords', async () => {
@@ -662,6 +838,10 @@ describe('the login and consent pages', () => {
       .type('form')
       .send({ request: consentUid, csrf, action: 'deny' })
       .redirects(0);
+    const replay = await agent.post(`/interaction/${consentUid}/consent`).type('form')
+      .send({ request: consentUid, csrf, action: 'approve' }).expect(409);
+    expect(replay.text).toContain('Authorization request already submitted');
+    expect(store.getApproval(second)).toBeUndefined();
     // Resumes, and the resume redirects back to the client with the refusal.
     const location = toPath(denied.headers.location as string);
     const back = await agent.get(location).redirects(0);

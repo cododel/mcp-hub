@@ -1,5 +1,7 @@
 import type { RequestHandler, Response } from 'express';
 
+import { submitGuardHash } from './submit-guard.js';
+
 /**
  * Browser hardening for the two interactive pages. `form-action` is the
  * delicate one: the login and consent forms post back to the hub, but a
@@ -9,9 +11,10 @@ import type { RequestHandler, Response } from 'express';
  * sits there with no visible error, so the pages have to name the one origin
  * their flow legitimately ends on.
  */
-function contentSecurityPolicy(formActionOrigins: readonly string[] = []): string {
+function contentSecurityPolicy(formActionOrigins: readonly string[] = [], interactive = false): string {
   const formAction = ["'self'", ...formActionOrigins].join(' ');
-  return `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`;
+  const script = interactive ? ` script-src 'sha256-${submitGuardHash}';` : '';
+  return `default-src 'none';${script} style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`;
 }
 
 /**
@@ -28,8 +31,7 @@ export function allowFormActionTo(res: Response, redirectUri: string): void {
   }
   // Opaque origins ('null') would widen the directive to every sandboxed
   // document, and same-origin redirects are covered by 'self' already.
-  if (origin === 'null') return;
-  res.set('Content-Security-Policy', contentSecurityPolicy([origin]));
+  res.set('Content-Security-Policy', contentSecurityPolicy(origin === 'null' ? [] : [origin], true));
 }
 
 /**

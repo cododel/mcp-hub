@@ -57,7 +57,7 @@ async function stopHub(hub: Hub): Promise<void> {
 async function openLoginPage(hub: Hub) {
   const clientId = await registerPublicClient(hub.app, REDIRECT_URI);
   const agent = request.agent(hub.app);
-  const { challenge } = pkcePair();
+  const { challenge, verifier } = pkcePair();
   let location = `/authorize?${new URLSearchParams({
     client_id: clientId,
     redirect_uri: REDIRECT_URI,
@@ -78,7 +78,7 @@ async function openLoginPage(hub: Hub) {
           .type('form')
           .send({ request: uid, ...fields })
           .redirects(0);
-      return { html: res.text, status: res.status, post };
+      return { html: res.text, status: res.status, post, agent, location, clientId, uid, verifier };
     }
     const next = res.headers.location as string | undefined;
     if (!next) throw new Error(`stalled at ${location}: ${res.status} ${res.text.slice(0, 200)}`);
@@ -127,6 +127,66 @@ describe('two-factor login on', () => {
     expect(hub.store.oidcFind('RefreshToken', tokens.body.refresh_token)?.amr).toEqual(['pwd', 'otp', 'mfa']);
   });
 
+  it('distinguishes a consumed interaction after TOTP from a failed token exchange, without logging credentials', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const page = await openLoginPage(hub);
+      const otp = totpCode(SECRET);
+      const submitted = await page.post({ password: PASSWORD, code: otp }).expect(303);
+      const resume = new URL(submitted.headers.location).pathname;
+      const events = () => log.mock.calls.map(call => String(call[0])).filter(line => line.startsWith('{')).map(line => JSON.parse(line));
+      expect(events().map(item => item.event)).toEqual([
+        'oauth.authorization.started', 'oauth.interaction.created', 'oauth.login.succeeded', 'oauth.access.approved'
+      ]);
+      const back = await page.agent.get(resume).expect(303);
+      const code = new URL(back.headers.location).searchParams.get('code')!;
+      expect(code).toBeTruthy();
+      const repeated = await page.agent.get(page.location).expect(400);
+      expect(repeated.text).toContain('Authorization request already processed');
+      expect(repeated.text).not.toContain('Authorization request expired');
+      expect(repeated.text).toContain(events()[0].flow);
+      const duplicate = await page.post({ password: PASSWORD, code: otp }).expect(400);
+      expect(duplicate.text).toContain('Authorization request already processed');
+      expect(duplicate.headers.location).toBeUndefined();
+      const repeatedResume = await page.agent.get(resume).set('Accept', 'text/html').expect(400);
+      expect(repeatedResume.text).toContain('Authorization request already processed');
+
+      const tokens = await exchange(hub, page.clientId, code, page.verifier);
+      expect(tokens.status).toBe(200);
+      expect(events().slice(4).map(item => item.event)).toEqual([
+        'oauth.interaction.completed', 'oauth.authorization.code_issued', 'oauth.token.exchange_started', 'oauth.token.issued'
+      ]);
+      const reuse = await exchange(hub, page.clientId, code, page.verifier);
+      expect(reuse.body.error).toBe('invalid_grant');
+      const failures = warnings().filter(line => line.startsWith('{')).map(line => JSON.parse(line));
+      expect(failures.map(item => item.reason)).toEqual(['already_processed', 'already_processed', 'already_processed', 'invalid_grant']);
+      expect(failures.at(-1)).toMatchObject({ event: 'oauth.authorization.failed', stage: 'token' });
+      const all = [...events(), ...failures];
+      expect(new Set(all.map(event => event.flow)).size).toBe(1);
+      expect(all.every(event => event.client && event.resource && event.time && event.stage)).toBe(true);
+      const lines = JSON.stringify([log.mock.calls, warnings()]);
+      for (const value of [PASSWORD, SECRET, page.clientId, page.uid, page.verifier, code, tokens.body.access_token,
+        tokens.body.refresh_token, REDIRECT_URI, RESOURCE, 'mcp_hub_session', 'xyz']) {
+        expect(lines.includes(value)).toBe(false);
+      }
+      expect(lines.includes('"' + otp + '"')).toBe(false);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('identifies real expiry only while the original lifetime is known', async () => {
+    const page = await openLoginPage(hub);
+    vi.setSystemTime(clock + 601_000);
+    const expired = await page.agent.get(page.location).expect(400);
+    expect(expired.text).toContain('<h1>Authorization request expired</h1>');
+    expect(expired.headers['cache-control']).toContain('no-store');
+    vi.setSystemTime(clock + 1_201_000);
+    const unknown = await request(hub.app).get(page.location).expect(400);
+    expect(unknown.text).toContain('Authorization session cookie is missing');
+    expect(unknown.text).not.toContain('Authorization request expired');
+  });
+
   it('answers a wrong code and a wrong password alike, and logs them apart', async () => {
     const wrongCode = await (await openLoginPage(hub)).post({ password: PASSWORD, code: '000000' });
     const wrongPassword = await (await openLoginPage(hub)).post({ password: 'nope', code: totpCode(SECRET) });
@@ -135,7 +195,10 @@ describe('two-factor login on', () => {
       expect(res.text).toContain('Wrong password or code');
       expect(res.text).toContain('name="code"');
     }
-    expect(warnings()).toEqual(['mcp-hub: second-factor failure from 127.0.0.1', 'mcp-hub: authentication failure from 127.0.0.1']);
+    expect(warnings()).toEqual([
+      'mcp-hub: second-factor failure from 127.0.0.1', expect.stringContaining('"reason":"bad_code"'),
+      'mcp-hub: authentication failure from 127.0.0.1', expect.stringContaining('"reason":"bad_password"')
+    ]);
   });
 
   it('refuses a missing code', async () => {

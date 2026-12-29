@@ -1,4 +1,5 @@
 import { escapeHtml, renderPage, renderIdentity } from './page.js';
+import { submitGuard } from './submit-guard.js';
 import type { ClientIdentity } from './page.js';
 
 /**
@@ -19,6 +20,7 @@ ${renderIdentity(redirectUri, identity)}
   <input type="hidden" name="csrf" value="${escapeHtml(csrfToken)}">
   <button type="submit" name="action" value="approve">Approve</button>
   <button type="submit" name="action" value="deny" class="secondary">Deny</button>
+  ${submitGuard}
 </form>`,
     managed
   );

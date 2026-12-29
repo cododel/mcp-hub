@@ -43,6 +43,25 @@ export function isPrivateAddress(address: string): boolean {
   return false;
 }
 
+// Keep the public-only rule separate from isPrivateAddress: an upstream
+// on a reserved range must not gain permission to use a private issuer.
+export function isPublicDestination(address: string): boolean {
+  if (isPrivateAddress(address)) return false;
+  if (net.isIPv4(address)) {
+    return !['192.31.196.', '192.52.193.', '192.88.99.', '192.175.48.'].some(prefix => address.startsWith(prefix));
+  }
+  // Compare the canonical spelling and accept only global unicast, excluding
+  // the protocol, documentation and transition prefixes within it.
+  if (address.includes('%')) return false;
+  const host = new URL(`https://[${address}]/`).hostname.slice(1, -1);
+  const [first, second] = host.split(':');
+  const prefix = Number.parseInt(first || '0', 16);
+  if (prefix < 0x2000 || prefix > 0x3fff || prefix === 0x2002) return false;
+  if (first === '2001' && (Number.parseInt(second || '0', 16) < 0x200 || second === 'db8')) return false;
+  if (first === '3fff' && second.length < 4) return false;
+  return !host.startsWith('2620:4f:8000:');
+}
+
 /**
  * Resolves a hostname and refuses every private or loopback answer, returning
  * the address the connection must then be pinned to.
@@ -56,7 +75,7 @@ export async function resolvePublicAddress(hostname: string, allowPrivate = fals
   if (allowPrivate) return undefined;
   const literal = hostname.replace(/^\[|\]$/g, '');
   if (net.isIP(literal)) {
-    if (isPrivateAddress(literal)) throw new Error(`${hostname} is a private address`);
+    if (!isPublicDestination(literal)) throw new Error(`${hostname} is a private address`);
     return undefined;
   }
   let addresses: { address: string }[];
@@ -65,8 +84,9 @@ export async function resolvePublicAddress(hostname: string, allowPrivate = fals
   } catch (error) {
     throw new Error(`cannot resolve ${hostname}: ${(error as Error).message}`, { cause: error });
   }
-  if (addresses.some(entry => isPrivateAddress(entry.address))) {
+  if (!addresses.length) throw new Error('hostname resolved to no addresses');
+  if (addresses.some(entry => !isPublicDestination(entry.address))) {
     throw new Error(`${hostname} resolves to a private address`);
   }
-  return addresses[0]?.address;
+  return addresses[0].address;
 }

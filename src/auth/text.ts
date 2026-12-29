@@ -1,3 +1,11 @@
+import { createHash } from 'node:crypto';
+
+// OAuth identifiers can be URLs with sensitive paths or query parameters.
+export function oauthLabel(value: unknown): string | undefined {
+  if (Array.isArray(value)) value = JSON.stringify(value);
+  return typeof value === 'string' && value ? createHash('sha256').update(value).digest('hex').slice(0, 16) : undefined;
+}
+
 /**
  * Untrusted strings on their way into a log line or onto an HTML page.
  *

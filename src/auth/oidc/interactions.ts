@@ -12,7 +12,8 @@ import { isLoopbackOnly } from '../redirect-uri.js';
 import { approvalResourceKey } from '../resource.js';
 import { createSessionCookie, csrfToken, readSessionCookie, SESSION_TTL_MS, sessionCookieName, verifyCsrfToken } from '../session.js';
 import type { AuthStore } from '../store.js';
-import { logSafe } from '../text.js';
+import { diagnosticsFor, failurePage } from './diagnostics.js';
+import type { AuthorizationTrace, PageFailure } from './diagnostics.js';
 import { HUB_ACCOUNT_ID } from './provider.js';
 
 export interface OidcInteractionOptions {
@@ -44,18 +45,13 @@ function canonicalizeRequestedResources(resource: unknown, options: OidcInteract
     .map(value => approvalResourceKey(String(value), options.externalUrl, options.resolveResource));
 }
 
-type AsyncHandler = (req: express.Request, res: express.Response, next: express.NextFunction) => Promise<void>;
-
-/** Express 5 forwards a rejected handler promise on its own; this makes that explicit and typed. */
-const asyncHandler =
-  (handler: AsyncHandler): express.RequestHandler =>
-  (req, res, next) => {
-    handler(req, res, next).catch(next);
-  };
-
-function expired(res: express.Response, status: number, message: string): void {
-  res.status(status).type('html').send(`<p>${message}</p>`);
-}
+type InteractionHandler = (
+  req: express.Request,
+  res: express.Response,
+  details: Awaited<ReturnType<Provider['interactionDetails']>>,
+  trace: AuthorizationTrace,
+  refuse: (reason: PageFailure, status?: number) => void
+) => Promise<void>;
 
 /**
  * The hub's own login and consent pages, driven by oidc-provider's interaction
@@ -81,6 +77,65 @@ function expired(res: express.Response, status: number, message: string): void {
 export function createOidcInteractionRoutes(options: OidcInteractionOptions): Router {
   const { provider, store } = options;
   const router = Router();
+  const diagnostics = diagnosticsFor(provider);
+  const submitting = new Set<string>();
+
+  // Only the provider can establish an interaction. The short-lived trace can
+  // explain why a request failed but can never restore or authorize one.
+  function interaction(stage: 'interaction' | 'login' | 'consent', handler: InteractionHandler): express.RequestHandler {
+    return async (req, res) => {
+      const uid = String(req.params.uid);
+      const trace = diagnostics.interaction(uid);
+      const refuse = (reason: PageFailure, status = reason === 'internal_error' ? 500 : 400) => {
+        trace.fail(stage, reason);
+        res.status(status).type('html').send(failurePage(reason, trace.id, options.managedConsole));
+      };
+      // Serialize form submissions from different tabs before the first
+      // async read. A failed password or CSRF check still permits a retry.
+      const posting = stage !== 'interaction';
+      if (posting && submitting.has(uid)) {
+        refuse('submitting', 409);
+        return;
+      }
+      if (posting) submitting.add(uid);
+      try {
+        const details = await provider.interactionDetails(req, res);
+        if (uid !== details.uid || (posting && (req.body?.request !== uid || details.prompt.name !== stage))) {
+          refuse('invalid_form');
+          return;
+        }
+        trace.identify(details.params.client_id, details.params.resource);
+        // interactionFinished saves the decision until the resume redirect.
+        // Once saved, even a second tab with valid cookies cannot replace it.
+        if (details.result !== undefined) {
+          refuse('already_submitted', 409);
+          return;
+        }
+        await handler(req, res, details, trace, refuse);
+      } catch (error) {
+        if (res.headersSent) {
+          trace.fail(stage, 'internal_error');
+          res.end();
+          return;
+        }
+        refuse(diagnostics.classify(error, uid));
+      } finally {
+        if (posting) submitting.delete(uid);
+      }
+    };
+  }
+
+  const parseForm = express.urlencoded({ extended: false });
+  function form(stage: 'login' | 'consent'): express.RequestHandler {
+    return (req, res, next) => parseForm(req, res, (error?: { status?: number }) => {
+      if (!error) return next();
+      const trace = diagnostics.interaction(String(req.params.uid));
+      const status = error.status && error.status >= 400 && error.status < 500 ? error.status : 500;
+      const reason = status === 500 ? 'internal_error' : 'invalid_form';
+      trace.fail(stage, reason);
+      res.status(status).type('html').send(failurePage(reason, trace.id, options.managedConsole));
+    });
+  }
 
   // The pages this router serves are the ones with a password field on them, so
   // they need the anti-clickjacking and no-store headers at least as much as
@@ -123,66 +178,50 @@ export function createOidcInteractionRoutes(options: OidcInteractionOptions): Ro
   router.get(
     '/interaction/:uid',
     earlyRateLimit(15 * 60_000, 100, 500),
-    asyncHandler(async (req, res) => {
-      try {
-        const details = await provider.interactionDetails(req, res);
-        const params = details.params as { client_id?: string; redirect_uri?: string; resource?: string };
-        const redirectUri = String(params.redirect_uri ?? '');
-        const identity = await identityOf(String(params.client_id), params.resource);
+    interaction('interaction', async (req, res, details, trace, refuse) => {
+      const params = details.params as { client_id?: string; redirect_uri?: string; resource?: string };
+      const redirectUri = String(params.redirect_uri ?? '');
+      const identity = await identityOf(String(params.client_id), params.resource);
+      if (details.prompt.name === 'login') {
         allowFormActionTo(res, redirectUri);
-
-        if (details.prompt.name === 'login') {
-          res
-            .status(factors.enabled ? 200 : 503)
-            .type('html')
-            .send(renderLoginPage(details.uid, redirectUri, identity, factors.enabled ? undefined : disabledNotice, factors.requiresCode, options.managedConsole));
-          return;
-        }
-        const session = readSessionCookie(req.headers.cookie, store.cookieSecret, secure, sessionScope());
-        if (!session) {
-          expired(res, 401, 'Session expired. Close this window and connect again.');
-          return;
-        }
+        if (!factors.enabled) trace.fail('interaction', 'disabled');
         res
-          .status(200)
+          .status(factors.enabled ? 200 : 503)
           .type('html')
-          .send(renderConsentPage(details.uid, csrfToken(session, store.cookieSecret), redirectUri, identity, options.managedConsole));
-      } catch {
-        // interactionDetails throws for an unknown or expired uid, which is not
-        // an error worth a stack trace: the window was left open too long.
-        expired(res, 400, 'Authorization request expired. Close this window and connect again.');
+          .send(renderLoginPage(details.uid, redirectUri, identity, factors.enabled ? undefined : disabledNotice, factors.requiresCode, options.managedConsole));
+        return;
       }
+      const session = readSessionCookie(req.headers.cookie, store.cookieSecret, secure, sessionScope());
+      if (!session) {
+        refuse('session_lost', 401);
+        return;
+      }
+      allowFormActionTo(res, redirectUri);
+      res
+        .status(200)
+        .type('html')
+        .send(renderConsentPage(details.uid, csrfToken(session, store.cookieSecret), redirectUri, identity, options.managedConsole));
     })
   );
 
   router.post(
     '/interaction/:uid/login',
     earlyRateLimit(15 * 60_000, 100, 500),
-    express.urlencoded({ extended: false }),
-    asyncHandler(async (req, res) => {
+    form('login'),
+    interaction('login', async (req, res, details, trace, refuse) => {
       const ip = req.ip ?? 'unknown';
-      const { password, code, request } = req.body as { password?: string; code?: string; request?: string };
-      let details;
-      try {
-        details = await provider.interactionDetails(req, res);
-      } catch {
-        expired(res, 400, 'Authorization request expired. Close this window and connect again.');
-        return;
-      }
-      if (typeof request !== 'string' || request !== details.uid) {
-        expired(res, 400, 'Authorization request expired. Close this window and connect again.');
-        return;
-      }
+      const { password, code } = req.body as { password?: string; code?: string };
       const params = details.params as { client_id?: string; redirect_uri?: string; resource?: string };
       const redirectUri = String(params.redirect_uri ?? '');
       // Not a failed guess: there is nothing to guess. Counting it would let
       // a misconfigured hub fill the fail2ban log with its own visitors.
       const verdict = factors.verify(ip, { password, code });
       if (verdict.outcome === 'rate_limited') {
-        expired(res, 429, 'Too many attempts. Try again later.');
+        refuse('rate_limited', 429);
         return;
       }
       if (verdict.outcome !== 'ok') {
+        trace.fail('login', verdict.outcome);
         const identity = await identityOf(String(params.client_id), params.resource);
         allowFormActionTo(res, redirectUri);
         if (verdict.outcome === 'paused') res.set('Retry-After', String(verdict.retryAfterSeconds));
@@ -198,7 +237,7 @@ export function createOidcInteractionRoutes(options: OidcInteractionOptions): Ro
         return;
       }
 
-      console.log(`mcp-hub: successful login from ${logSafe(ip)}`);
+      trace.event('login.succeeded', 'login');
       // Typing the password is the consent for the client that triggered it:
       // for its redirect target and for the resource the page showed.
       const clientId = String(params.client_id);
@@ -207,12 +246,12 @@ export function createOidcInteractionRoutes(options: OidcInteractionOptions): Ro
       const resources = canonicalizeRequestedResources(params.resource, options);
       if (options.managedConsole && (!client || store.isAccessPaused(clientId) ||
         resources.some(resource => store.isAccessPaused(clientId, resource)))) {
-        expired(res, 403, 'Client access is unavailable.');
+        refuse('access_unavailable', 403);
         return;
       }
       store.saveApproval(clientId, redirectUri, typeof clientName === 'string' ? clientName : undefined, resources);
       for (const resource of resources) options.onApproval?.(resource);
-      console.log(`mcp-hub: approved OAuth client ${logSafe(clientId)} for ${logSafe(redirectUri)}`);
+      trace.event('access.approved', 'login');
 
       // `__Host-` behind HTTPS: the browser then refuses the cookie from any
       // other origin, path or domain, so nobody can fix a session into this
@@ -232,32 +271,24 @@ export function createOidcInteractionRoutes(options: OidcInteractionOptions): Ro
   router.post(
     '/interaction/:uid/consent',
     earlyRateLimit(15 * 60_000, 100, 500),
-    express.urlencoded({ extended: false }),
-    asyncHandler(async (req, res) => {
-      const { request, csrf, action } = req.body as { request?: string; csrf?: string; action?: string };
-      let details;
-      try {
-        details = await provider.interactionDetails(req, res);
-      } catch {
-        expired(res, 400, 'Authorization request expired. Close this window and connect again.');
-        return;
-      }
-      if (typeof request !== 'string' || request !== details.uid) {
-        expired(res, 400, 'Authorization request expired. Close this window and connect again.');
-        return;
-      }
+    form('consent'),
+    interaction('consent', async (req, res, details, trace, refuse) => {
+      const { csrf, action } = req.body as { csrf?: string; action?: string };
       const session = readSessionCookie(req.headers.cookie, store.cookieSecret, secure, sessionScope());
       if (!session) {
-        expired(res, 401, 'Session expired. Close this window and connect again.');
+        refuse('session_lost', 401);
         return;
       }
       if (!verifyCsrfToken(session, csrf, store.cookieSecret)) {
-        console.warn(`mcp-hub: consent with an invalid CSRF token from ${logSafe(req.ip ?? 'unknown')}`);
-        expired(res, 403, 'This form is no longer valid. Close this window and connect again.');
+        refuse('invalid_csrf', 403);
         return;
       }
 
-      if (action !== 'approve') {
+      if (action !== 'approve' && action !== 'deny') {
+        refuse('invalid_form');
+        return;
+      }
+      if (action === 'deny') {
         await provider.interactionFinished(req, res, { error: 'access_denied' }, { mergeWithLastSubmission: false });
         return;
       }
@@ -269,12 +300,12 @@ export function createOidcInteractionRoutes(options: OidcInteractionOptions): Ro
       const resources = canonicalizeRequestedResources(params.resource, options);
       if (options.managedConsole && (!client || store.isAccessPaused(clientId) ||
         resources.some(resource => store.isAccessPaused(clientId, resource)))) {
-        expired(res, 403, 'Client access is unavailable.');
+        refuse('access_unavailable', 403);
         return;
       }
       store.saveApproval(clientId, String(params.redirect_uri ?? ''), typeof clientName === 'string' ? clientName : undefined, resources);
       for (const resource of resources) options.onApproval?.(resource);
-      console.log(`mcp-hub: approved OAuth client ${logSafe(clientId)} for ${logSafe(String(params.redirect_uri ?? ''))}`);
+      trace.event('access.approved', 'consent');
       // The grant itself is minted by loadExistingGrant on the resumed request,
       // which is the same code path an already-approved client takes.
       await provider.interactionFinished(req, res, { consent: {} }, { mergeWithLastSubmission: true });

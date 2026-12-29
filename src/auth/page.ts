@@ -64,6 +64,9 @@ export function renderPage(title: string, body: string, managed = false): string
   input[type=password], input[type=text], select { width: 100%; box-sizing: border-box; padding: 0.6rem; border-radius: 8px; border: 1px solid var(--line); background: var(--field); color: inherit; font-size: 1rem; }
   input + input, input + select, select + input { margin-top: 0.75rem; }
   button { width: 100%; margin-top: 1rem; padding: 0.6rem; border: 0; border-radius: 8px; background: var(--accent); color: white; font-size: 1rem; cursor: pointer; }
+  form[aria-busy] button { pointer-events: none; opacity: .65; }
+  form [role=status] { margin: 1rem 0 0; }
+  form [role=status]:empty { display: none; }
   button.secondary { background: transparent; border: 1px solid var(--line); color: var(--muted); margin-top: 0.5rem; }
   .target { display: block; margin: 0 0 1.25rem; padding: 0.6rem; border-radius: 8px; background: var(--field); border: 1px solid var(--line); font-family: ui-monospace, monospace; font-size: 0.8rem; color: var(--text); overflow-wrap: anywhere; }
   .label { color: var(--muted); font-size: 0.75rem; margin: 0 0 0.35rem; }

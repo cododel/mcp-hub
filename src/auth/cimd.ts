@@ -3,7 +3,7 @@ import type { OAuthClientInformationFull } from '@modelcontextprotocol/server';
 import { isPrivateAddress, resolvePublicAddress } from './address.js';
 import { guardedRequest } from './pinned-fetch.js';
 import { hasUserinfo, isPrintableAsciiUri, isSafeRedirectUri } from './redirect-uri.js';
-import { clampDisplayName, logSafe } from './text.js';
+import { clampDisplayName, oauthLabel } from './text.js';
 
 // Lives in address.ts now — re-exported because it is part of this module's
 // established surface and the test suite reaches for it here.
@@ -137,29 +137,33 @@ export class CimdResolver {
   }
 
   private async load(clientId: string): Promise<OAuthClientInformationFull | undefined> {
+    let failure = 'invalid_url';
     try {
       const url = new URL(clientId);
       if (this.allowedOrigins.size > 0 && !this.allowedOrigins.has(url.origin)) {
-        return this.reject(clientId, `origin ${url.origin} is not in CIMD_ALLOWED_ORIGINS`);
+        return this.reject(clientId, 'origin_not_allowed');
       }
       if (this.originIsExhausted(url.origin)) {
         // Counting this one too would keep extending the window for as long as
         // the flood lasts, so the block could never lift.
-        return this.reject(clientId, `origin ${url.origin} failed too often recently`, false);
+        return this.reject(clientId, 'origin_rate_limited', false);
       }
+      failure = 'address_rejected';
       const pinned = await this.assertPublicHost(url.hostname);
+      failure = 'fetch_failed';
       const { document, ttl } = await this.fetchDocument(url, pinned);
+      failure = 'invalid_metadata';
       const client = validateDocument(document, clientId);
       this.remember(clientId, client, ttl);
-      console.log(`mcp-hub: fetched client metadata document ${logSafe(clientId)} (${logSafe(client.client_name ?? 'unnamed')})`);
+      console.log(`mcp-hub: fetched client metadata document client=${oauthLabel(clientId)}`);
       return client;
-    } catch (error) {
-      return this.reject(clientId, (error as Error).message);
+    } catch {
+      return this.reject(clientId, failure);
     }
   }
 
   private reject(clientId: string, reason: string, countAgainstOrigin = true): undefined {
-    console.warn(`mcp-hub: refused client metadata document ${logSafe(clientId)}: ${logSafe(reason)}`);
+    console.warn(`mcp-hub: refused client metadata document client=${oauthLabel(clientId)} reason=${reason}`);
     this.remember(clientId, undefined, NEGATIVE_TTL_MS);
     if (countAgainstOrigin) this.recordOriginFailure(clientId);
     return undefined;
@@ -230,6 +234,7 @@ export class CimdResolver {
    */
   readonly safeFetch: typeof fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.username || url.password) throw new Error('URL credentials are not allowed');
     if (url.protocol !== 'https:' && !this.options.allowPrivateAddresses) throw new Error(`${url.origin} is not https`);
     const pinned = await this.assertPublicHost(url.hostname);
     return this.fetchCapped(url, pinned, MAX_JWKS_BYTES, headersFrom(init));

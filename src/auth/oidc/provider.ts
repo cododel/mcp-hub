@@ -1,12 +1,12 @@
 import type { Configuration, KoaContextWithOIDC } from 'oidc-provider';
 import Provider, { errors, interactionPolicy } from 'oidc-provider';
 
-import { fetchWithoutZstd } from '../../http-encoding.js';
-import type { CimdResolver } from '../cimd.js';
+import { CimdResolver } from '../cimd.js';
 import { isSafeRedirectUri, redirectUriMatches } from '../redirect-uri.js';
 import { approvalResourceKey } from '../resource.js';
 import { clampDisplayName } from '../text.js';
 import type { AuthStore } from '../store.js';
+import { diagnosticsFor } from './diagnostics.js';
 import { createOidcAdapter } from './adapter.js';
 import { HUB_SCOPE, installDiscoveryFixups, installThrowawaySecret } from './quirks.js';
 
@@ -58,6 +58,7 @@ export interface OidcProviderOptions {
   interactionPath?: string;
   /** Sends a session that was signed in without a one-time code back to the login page. */
   requireSecondFactor?: boolean;
+  managedConsole?: boolean;
 }
 
 function loginPolicy(requireSecondFactor: boolean): interactionPolicy.Prompt[] {
@@ -472,15 +473,18 @@ export function buildOidcProvider(store: AuthStore, options: OidcProviderOptions
     },
 
     /**
-     * JSON, not the library's HTML page.
-     *
-     * This is reached when an authorization request cannot be redirected back
-     * -- an unknown client, a redirect_uri that does not match -- which is
-     * precisely when the caller is a program rather than a person. The hub has
-     * always answered those with a machine-readable body, and a connector that
-     * gets HTML has nothing to log but a wall of markup.
+     * Keep machine-readable errors for connectors. Only a browser resuming
+     * an interaction should see the hub's recovery instructions.
      */
-    renderError: (ctx, out) => {
+    renderError: (ctx, out, error) => {
+      if (ctx.oidc.route === 'resume' && ctx.accepts('json', 'html') === 'html') {
+        const page = diagnosticsFor(ctx.oidc.provider).resumePage(ctx.req, error, !!options.managedConsole);
+        if (page) {
+          ctx.type = 'html';
+          ctx.body = page;
+          return;
+        }
+      }
       ctx.type = 'json';
       ctx.body = out;
     },
@@ -515,7 +519,9 @@ export function buildOidcProvider(store: AuthStore, options: OidcProviderOptions
      * `safeFetch` refuses non-https, pins the resolved public address so a
      * second DNS answer cannot redirect it inward, and caps the body.
      */
-    fetch: options.cimd?.safeFetch ?? fetchWithoutZstd,
+    // DCR-only hubs still need this guard. Creating a fetcher does not
+    // enable metadata registration or modify the provider's dispatcher.
+    fetch: (options.cimd ?? new CimdResolver()).safeFetch,
 
     // Defence in depth behind `safeFetch`: two of the three defaults are
     // Infinity, and an unbounded fetch is not something to discover later.

@@ -177,7 +177,7 @@ const MAX_TOKEN_BODY_BYTES = 56 * 1024;
  * takes the stream away from it, so only this one has to bring the ceiling
  * with it.
  */
-export function stripPhantomSecret(store: AuthStore, callback: (req: Request, res: Response) => void): RequestHandler {
+export function stripPhantomSecret(store: AuthStore, callback: (req: Request, res: Response, params?: URLSearchParams) => void): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
     // Anything that is not a POST still belongs to the provider, which answers
     // 405. Handing it to next() instead would drop it into the hub's catch-all
@@ -222,7 +222,7 @@ export function stripPhantomSecret(store: AuthStore, callback: (req: Request, re
           socket: req.socket,
           httpVersion: req.httpVersion
         });
-        callback(shim as unknown as Request, res);
+        callback(shim as unknown as Request, res, params);
       } catch (error) {
         next(error);
       }

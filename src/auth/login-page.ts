@@ -1,4 +1,5 @@
 import { escapeHtml, renderPage, renderIdentity } from './page.js';
+import { submitGuard } from './submit-guard.js';
 import type { ClientIdentity } from './page.js';
 
 /**
@@ -24,6 +25,7 @@ ${renderIdentity(redirectUri, identity)}
 ${askForCode ? '  <input type="text" name="code" placeholder="Code from your authenticator app" required autocomplete="one-time-code" inputmode="numeric" pattern="[0-9 ]*" maxlength="12">\n' : ''}  <input type="hidden" name="request" value="${escapeHtml(requestToken)}">
   ${errorMessage ? `<p class="error">${escapeHtml(errorMessage)}</p>` : ''}
   <button type="submit">${managed ? 'Sign in and allow access' : 'Sign in'}</button>
+  ${submitGuard}
 </form>`,
     managed
   );

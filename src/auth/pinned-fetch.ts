@@ -106,6 +106,8 @@ export async function guardedRequest(url: URL, options: GuardedRequestOptions): 
           'accept-encoding': 'identity',
           ...(options.body !== undefined ? { 'content-length': String(Buffer.byteLength(options.body)) } : {})
         },
+        // Never reuse a connection selected for a different DNS answer.
+        agent: false,
         lookup: pinnedLookup(options.pinnedAddress)
       },
       response => {
@@ -159,7 +161,13 @@ export async function guardedRequest(url: URL, options: GuardedRequestOptions): 
           }
           // A zero-length body has to be null: Response refuses an empty
           // buffer for the statuses that may not carry one.
-          finish(undefined, new Response(chunks.length > 0 ? Buffer.concat(chunks) : null, { status, headers }));
+          // Fetch rejects some responses accepted by the HTTP parser. This
+          // callback runs after the Promise executor, so catch locally.
+          try {
+            finish(undefined, new Response(chunks.length > 0 ? Buffer.concat(chunks) : null, { status, headers }));
+          } catch {
+            finish(new Error('Invalid upstream HTTP response'));
+          }
         });
       }
     );

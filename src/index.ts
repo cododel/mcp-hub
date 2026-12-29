@@ -350,6 +350,7 @@ export async function createHub(options: HubOptions) {
     defaultResource: options.defaultResource !== undefined ? resourceUrlForRoute(origin, options.defaultResource) : undefined,
     allowDynamicRegistration: mechanisms.includes('dcr'),
     cimd,
+    managedConsole: managedMode,
     requireSecondFactor: factors.requiresCode
   });
 
@@ -679,8 +680,10 @@ if (isMain && process.argv.includes('--stdio')) {
   if (!clientRegistration.includes('dcr')) {
     console.warn('mcp-hub: dynamic client registration is off — clients without Client ID Metadata Document support cannot connect');
   }
-  if (process.env.CIMD_ALLOW_PRIVATE_ADDRESSES === 'true' || process.env.CIMD_ALLOW_PRIVATE_ADDRESSES === '1') {
-    console.warn('mcp-hub: CIMD_ALLOW_PRIVATE_ADDRESSES is enabled — client metadata documents may be fetched from private addresses. Do not use in production.');
+  if (clientRegistration.includes('cimd') && (process.env.CIMD_ALLOW_PRIVATE_ADDRESSES === 'true' || process.env.CIMD_ALLOW_PRIVATE_ADDRESSES === '1')) {
+    console.warn('mcp-hub: CIMD_ALLOW_PRIVATE_ADDRESSES is enabled — OIDC metadata and JWKS may reach private addresses. Do not use in production.');
+  } else {
+    console.log('mcp-hub: OIDC outbound SSRF protection active (hub HTTPS guard, public addresses, DNS pinning, no redirects, bounded responses)');
   }
   if (process.env.RESOURCE_BOUND_TOKENS === 'false' || process.env.RESOURCE_BOUND_TOKENS === '0') {
     console.warn(

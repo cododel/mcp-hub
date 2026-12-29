@@ -3,6 +3,7 @@ import type Provider from 'oidc-provider';
 
 import type { AuthStore } from '../store.js';
 import { earlyRateLimit } from '../rate-limit.js';
+import { diagnosticsFor } from './diagnostics.js';
 import { defaultScope, stripPhantomSecret } from './quirks.js';
 
 /**
@@ -120,15 +121,8 @@ export function mountOidcProvider(app: Express, provider: Provider, store: AuthS
   // forwarded header the client could otherwise set.
   provider.proxy = true;
 
-  /**
-   * Errors do not cross the boundary. A throw inside the Koa app is caught by
-   * `ctx.onerror` and never reaches the hub's four-argument Express error
-   * handler, so without this an authorization-server fault would be invisible
-   * in the hub's logs.
-   */
-  provider.on('server_error', (_ctx, error: Error) => {
-    console.error(`mcp-hub: authorization server failed: ${error.message}`);
-  });
+  const diagnostics = diagnosticsFor(provider);
+  diagnostics.observe(provider);
 
   /**
    * RFC 8414 also defines a path-insertion form, and clients probing a specific
@@ -155,10 +149,20 @@ export function mountOidcProvider(app: Express, provider: Provider, store: AuthS
       ...(before[path] ?? []),
       forceExternalOrigin(options.externalUrl)
     ];
-    if (path === '/authorize') handlers.push(defaultScope);
+    if (path === '/authorize') handlers.push(defaultScope, (req, _res, next) => {
+      diagnostics.authorize(req, new URL(req.url, options.externalUrl).searchParams);
+      next();
+    });
+    if (path === '/authorize/:uid') handlers.push((req, _res, next) => {
+      diagnostics.resume(req, String(req.params.uid));
+      next();
+    });
     // Reads the body, so it has to BE the terminal handler rather than sit in
     // front of one: the request stream can only be consumed once.
-    if (path === '/token') handlers.push(stripPhantomSecret(store, callback));
+    if (path === '/token') handlers.push(stripPhantomSecret(store, (req, res, params) => {
+      if (params) diagnostics.exchange(req, params);
+      callback(req, res);
+    }));
     else handlers.push((req, res) => callback(req, res));
     app.all(path, ...handlers);
   }

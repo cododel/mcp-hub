@@ -151,6 +151,17 @@ stop one host from being fetched over and over. Every rejection answers a bare
 `invalid_client`; the reason goes to the log only, so the policy cannot be
 mapped by probing.
 
+**Outbound OIDC requests on Bun.** At startup, look for
+`OIDC outbound SSRF protection active`. The hub supplies its own guarded
+fetcher to `oidc-provider` even when only dynamic registration is enabled.
+On Bun, the library can still warn that it could not install its own
+SSRF protection on an Undici dispatcher. The library then calls the
+configured hub fetcher. It checks the destination before connecting,
+rejects empty DNS results and refuses the whole set if any address is
+disallowed. The hub keeps the library warning visible. Enabling
+`CIMD_ALLOW_PRIVATE_ADDRESSES` with CIMD relaxes these checks for metadata
+and key sets and produces a different startup warning. Keep it off in production.
+
 **The hub is also an OAuth client, outwards.** An upstream with an
 [`oauth` block](/guide/configuration#upstreams-that-speak-oauth) is reached with
 a token the hub obtained itself. Three things follow. The tokens are stored in
@@ -289,6 +300,35 @@ lifetimes, one token per integration, immediate revocation via
 signature still checks out). A leaked API token is equivalent to a leaked
 password scoped to one resource.
 
+## Diagnosing a connector sign-in
+
+Search the hub logs for the reference on the error page. It matches the
+random `flow` field in the JSON events. Each line records UTC time, an event
+and its stage. Where available, `client` and `resource` are short SHA-256
+labels for matching events without logging the original identifiers.
+A failed attempt adds a fixed `reason` to `oauth.authorization.failed`.
+
+| Last event for a flow | What it confirms |
+| --- | --- |
+| `oauth.authorization.started` | The hub received an authorization request. |
+| `oauth.interaction.created` | The provider created a login or consent request. |
+| `oauth.login.succeeded` | The operator passed the configured sign-in checks. |
+| `oauth.access.approved` | The hub recorded access. The browser still has to follow the redirect. |
+| `oauth.interaction.completed` | The provider consumed the interaction, including when access was denied. |
+| `oauth.authorization.code_issued` | The provider created a code. Delivery to the client is still unconfirmed. |
+| `oauth.token.exchange_started` | The token endpoint received the request. |
+| `oauth.token.issued` | The provider issued tokens. Check the client for a working connection. |
+
+An existing session can skip login and consent. A repeated window can log
+`already_processed` alongside a successful exchange in the original flow.
+Check for `oauth.token.issued` before reconnecting. A missing cookie,
+a lost session and a known timeout have separate recovery messages.
+
+The hub keeps up to 2,048 recent interactions and 2,048 code references in
+memory per provider. It uses digests as lookup keys for up to 20 minutes.
+Eviction or a process restart can split a trace or leave the cause unknown.
+These records cannot authorize access or extend an OAuth lifetime.
+
 ## Rate limits
 
 | Endpoint | Per caller | Global |
@@ -380,7 +420,11 @@ backstop.
 The login and consent pages deny framing and carry a restrictive
 Content-Security-Policy. Auth responses are `Cache-Control: no-store`. The
 session cookie is `HttpOnly`, `SameSite=Lax` and carries the `__Host-` prefix
-when `EXTERNAL_URL` is HTTPS.
+when `EXTERNAL_URL` is HTTPS. Login and consent each allow one script by
+its content hash. It shows a pending state and blocks duplicate submissions
+until navigation. Both forms still work with scripts disabled. The hub also
+rejects overlapping submissions in the same process and prevents a second
+tab from replacing a decision the provider saved before the redirect.
 
 MCP request bodies are parsed only *after* the bearer token has been verified,
 and are then bounded by `MCP_BODY_LIMIT`, the per-client request rate and the
