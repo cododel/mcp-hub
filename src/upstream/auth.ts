@@ -442,7 +442,7 @@ export class UpstreamAuth {
   }
 
   /** Redeems the code the upstream sent back. */
-  async finishLogin(login: UpstreamLogin, code: string, trace: LoginTrace = { stage: 'discovery' }): Promise<void> {
+  async finishLogin(login: UpstreamLogin, code: string, trace: LoginTrace = { stage: 'discovery' }, iss?: string): Promise<void> {
     const discovery = await this.discover();
     // The code and its verifier belong to the server the login started at; a
     // discovery that has moved since must not receive them, or the client
@@ -461,6 +461,9 @@ export class UpstreamAuth {
       metadata: discovery.authorizationServerMetadata,
       clientInformation,
       authorizationCode: code,
+      // RFC 9207: the SDK compares the unmodified response value against
+      // discovery. Never use the callback to select a token endpoint.
+      iss,
       codeVerifier: login.codeVerifier,
       redirectUri: callbackUrl(this.identity.externalUrl),
       resource: discovery.resourceMetadata?.resource ? new URL(discovery.resourceMetadata.resource) : undefined,

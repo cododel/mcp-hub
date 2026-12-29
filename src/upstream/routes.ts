@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ZodError } from 'zod';
 import { UpstreamLoginRequiredError, type LoginTrace } from './auth.js';
-import { OAuthError } from '@modelcontextprotocol/client';
+import { IssuerMismatchError, OAuthError } from '@modelcontextprotocol/client';
 import { Router } from 'express';
 import type { Response } from 'express';
 import type { ConsoleConnections } from '../console/connections.js';
@@ -73,6 +73,12 @@ const oauthFailures = new Map([
 ]);
 
 export function exchangeFailure(error: unknown): string {
+  if (error instanceof IssuerMismatchError) {
+    if (error.kind === 'metadata') return 'The provider metadata returned an unexpected issuer.';
+    return error.received === undefined
+      ? 'The provider omitted the required issuer (iss) from its response.'
+      : 'The response issuer (iss) does not match the provider.';
+  }
   if (error instanceof OAuthError && oauthFailures.has(error.code)) {
     return `${oauthFailures.get(error.code)} (${error.code})`;
   }
@@ -82,7 +88,8 @@ export function exchangeFailure(error: unknown): string {
 // Never interpolate arbitrary names, messages, response bodies or provider codes.
 export function loginDiagnostic(trace: LoginTrace, error: unknown): string {
   const code = error instanceof OAuthError && oauthFailures.has(error.code) ? error.code : 'unknown';
-  const kind = error instanceof OAuthError ? 'OAuthError'
+  const kind = error instanceof IssuerMismatchError ? 'IssuerMismatchError'
+    : error instanceof OAuthError ? 'OAuthError'
     : error instanceof UpstreamLoginRequiredError ? 'UpstreamLoginRequiredError'
     : error instanceof ZodError ? 'ZodError'
     : error instanceof SyntaxError ? 'SyntaxError'
@@ -196,10 +203,17 @@ export function createUpstreamRoutes(options: UpstreamRoutesOptions): Router {
       page(res, 400, 'Unknown server', `"${login.serverName}" no longer has an OAuth configuration.`);
       return;
     }
+    const iss = query.iss;
+    if (iss !== undefined && (typeof iss !== 'string' || !iss)) {
+      console.error(`mcp-hub: upstream login for ${logSafe(login.serverName)} failed: stage=issuer http=none type=InvalidIssuerParameter`);
+      page(res, 400, 'Login failed', 'The response issuer (iss) must be a single non-empty value.');
+      return;
+    }
     const trace: LoginTrace = { stage: 'discovery' };
     try {
-      await auth.finishLogin(login, code, trace);
+      await auth.finishLogin(login, code, trace, iss);
     } catch (error) {
+      if (error instanceof IssuerMismatchError && error.kind === 'authorization_response') trace.stage = 'issuer';
       const reason = exchangeFailure(error);
       console.error(`mcp-hub: upstream login for ${logSafe(login.serverName)} failed: ${loginDiagnostic(trace, error)}`);
       page(res, 400, 'Login failed', `${reason} Stage: ${trace.stage}.${trace.status ? ' HTTP ' + trace.status + '.' : ''}`);

@@ -239,6 +239,12 @@ storage. `http=none` means no token response was recorded. HTTP 200 with a
 response validation error can indicate an incompatible token format.
 Only known OAuth codes are shown. Never share the callback URL.
 
+For `stage=issuer` with `IssuerMismatchError`, check the response issuer
+(`iss`) against the exact issuer in discovery. Providers advertising
+`authorization_response_iss_parameter_supported` must return it. The hub
+also checks an optional response issuer when discovery provides an issuer.
+A duplicate or empty value produces `InvalidIssuerParameter`. These failures precede token exchange.
+
 Dynamic registrations retain the returned token authentication method.
 Existing registrations without a stored method keep SDK defaults until
 re-registration.

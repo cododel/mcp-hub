@@ -53,6 +53,7 @@ interface FakeUpstream {
   tokenRequests: () => Recorded[];
   options: {
     publicOrigin?: string;
+    requiresIss?: boolean;
     supportsCimd: boolean;
     rotateRefreshToken: boolean;
     /** Refresh tokens the upstream has already retired. */
@@ -92,6 +93,7 @@ async function startFakeUpstream(): Promise<FakeUpstream> {
     record(req);
     res.json({
       issuer: base(),
+      authorization_response_iss_parameter_supported: options.requiresIss,
       authorization_endpoint: `${base()}/authorize`,
       token_endpoint: `${base()}/token`,
       registration_endpoint: `${base()}/register`,
@@ -202,6 +204,7 @@ async function startFakeUpstream(): Promise<FakeUpstream> {
       challenges.clear();
       registrations.clear();
       options.publicOrigin = undefined;
+      options.requiresIss = undefined;
       options.supportsCimd = false;
       options.rotateRefreshToken = true;
       options.retired.clear();
@@ -399,6 +402,42 @@ describe('the interactive login', () => {
       // far enough to consume it.
       expect(Object.keys(hub.store.listUpstreamLogins()).length).toBe(1);
     } finally {
+      hub.stopMaintenance();
+      hub.watcher.stop();
+      await hub.supervisor.stop();
+    }
+  }, 30_000);
+
+  it.each([
+    ['matching', true, 200],
+    ['missing', true, 400],
+    ['mismatched', true, 400],
+    ['mismatched', false, 400],
+    ['duplicate', false, 400],
+    ['empty', false, 400],
+  ] as const)('checks a %s callback issuer (advertised=%s) before redemption', async (scenario, advertised, status) => {
+    upstream.options.requiresIss = advertised;
+    const { hub } = await makeHub({ mode: 'dcr', grant: 'authorization_code' });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await hub.supervisor.waitUntilSettled();
+      const { authorizationUrl } = await startUpstreamLogin(hub.store, hub.upstreamAuth.get('saas')!);
+      const { code, state } = await (await fetch(authorizationUrl)).json();
+      const issuer = new URL(upstream.url).origin;
+      const unexpected = 'https://other.example/private-fixture';
+      const iss = scenario === 'missing' ? undefined : scenario === 'matching' ? issuer
+        : scenario === 'duplicate' ? [issuer, unexpected] : scenario === 'empty' ? '' : unexpected;
+      const cookie = `mcp_hub_session=${encodeURIComponent(createSessionCookie(hub.store.cookieSecret))}`;
+      const result = await request(hub.app).get('/upstream/callback').set('Cookie', cookie).query({ code, state, iss }).expect(status);
+      expect(upstream.tokenRequests()).toHaveLength(status === 200 ? 1 : 0);
+      if (status === 400) {
+        const type = scenario === 'duplicate' || scenario === 'empty' ? 'InvalidIssuerParameter' : 'IssuerMismatchError';
+        expect(log).toHaveBeenCalledWith(expect.stringContaining(`stage=issuer http=none type=${type}`));
+        expect(result.text).toContain('issuer');
+        expect(result.text + JSON.stringify(log.mock.calls)).not.toContain(unexpected);
+      }
+    } finally {
+      log.mockRestore();
       hub.stopMaintenance();
       hub.watcher.stop();
       await hub.supervisor.stop();
