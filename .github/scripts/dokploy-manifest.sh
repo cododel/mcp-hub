@@ -34,4 +34,3 @@ if ! git diff --cached --quiet; then
     commit -m "deploy: pin gateway for $GITHUB_SHA"
 fi
 git push origin "HEAD:refs/heads/$branch"
-printf 'commit=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

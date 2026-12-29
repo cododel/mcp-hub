@@ -49,11 +49,11 @@ Verify ownership for UID 1000 and private key permissions. Compare the restored 
 
 ## Deploy a CI-built release
 
-After publication on `main`, CI writes the verified GHCR gateway digest into `deploy/dokploy/production/compose.yaml` on the generated `deploy/production` branch. The Compose service on that branch pulls the image. The first successful publication creates the branch even if the webhook secret is absent.
+After publication on `main`, the CI job `promote` pins the verified GHCR gateway digest in `deploy/dokploy/production/compose.yaml` on `deploy/production`. The first publication creates the branch. CI skips superseded revisions and leaves the branch unchanged if the manifest already matches.
 
-Enable Auto Deploy and use the workflow as the sole webhook sender to avoid duplicate deployments. If the hook returns HTTP 403, check the deployment history and running image digest before retrying. The branch update and the webhook are separate steps.
+In Dokploy, select the GitHub provider and `deploy/production` under **Settings → Source**. Enable **Autodeploy** with **On Push**. If you use Watch Paths, include `deploy/dokploy/production/compose.yaml`. The [GitHub App](https://docs.dokploy.com/docs/core/auto-deploy) delivers push events. CI needs no Dokploy credentials or separate webhook.
 
-Copy the service's Deployments webhook URL into the GitHub Actions repository secret `DOKPLOY_WEBHOOK_URL`. CI sends the release branch and manifest path after publication. A successful webhook acknowledges the deployment request. Check Deployments in Dokploy for the final result. For an initial setup after the branch has been generated, use Deploy once or run CI on the current main revision.
+Check **Deployments** in Dokploy for the result and compare the running image digest with the release manifest. A successful CI run alone does not confirm deployment. If you enable Autodeploy after the branch already exists, use **Deploy** once. Rerunning CI with an unchanged manifest produces no new push event.
 
 Before switching, record the current image reference and back up `/data` with gateway writes stopped. After switching check the healthcheck, operator login and a permitted MCP call. To roll back, restore the previous image reference and restore the saved volume if the newer version changed state that the previous version cannot read.
 
