@@ -1,5 +1,5 @@
 import { OAuthError } from '@modelcontextprotocol/client';
-import { exchangeFailure } from '../src/upstream/routes.js';
+import { exchangeFailure, loginDiagnostic } from '../src/upstream/routes.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -136,6 +136,8 @@ it('only reports known OAuth codes and never provider error details', () => {
   expect(exchangeFailure(new OAuthError('invalid_request', detail))).toContain('invalid_request');
   for (const error of [new OAuthError('invalid_grant', detail), new OAuthError(detail, detail), new Error(detail)]) {
     expect(exchangeFailure(error)).not.toContain(detail);
+    error.name = detail;
+    expect(loginDiagnostic({ stage: 'token_request' }, error)).not.toContain(detail);
   }
 });
 
@@ -155,4 +157,63 @@ it('honors configured client_secret_post when Basic is also advertised', async (
     return Response.json({ access_token: 'fixture', token_type: 'Bearer' });
   });
   await auth.finishLogin({ serverName: auth.identity.serverName, expiresAt: 2e9, authorizationServerUrl: issuer, codeVerifier: 'fixture' }, 'demo');
+});
+
+it.each(['none', 'client_secret_post', 'client_secret_basic'])('restores DCR %s for exchange and refresh', async method => {
+  const { connections, provider, store } = setup();
+  provider.saveClientInformation({ client_id: 'demo', client_secret: 'fixture', token_endpoint_auth_method: method });
+  const [auth] = connections.oauthManagers();
+  vi.spyOn(auth, 'discover').mockResolvedValue({
+    fetchedAt: 0, authorizationServerUrl: issuer, authorizationServerMetadata: {
+      issuer, token_endpoint: issuer + '/token', authorization_endpoint: issuer + '/authorize',
+      response_types_supported: ['code'], token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'none']
+    }
+  });
+  const wire = vi.spyOn(network, 'managedFetch').mockReturnValue(async (_, init) => {
+    const params = new URLSearchParams(String(init?.body));
+    expect(params.has('client_secret')).toBe(method === 'client_secret_post');
+    expect(new Headers(init?.headers).has('authorization')).toBe(method === 'client_secret_basic');
+    if (method !== 'client_secret_basic') expect(params.get('client_id')).toBe('demo');
+    return Response.json({ access_token: 'fixture', token_type: 'Bearer', refresh_token: 'renew' });
+  });
+  await auth.finishLogin({ serverName: auth.identity.serverName, expiresAt: 2e9, authorizationServerUrl: issuer, codeVerifier: 'fixture' }, 'demo');
+  await auth.prepare({ force: true });
+  expect(wire).toHaveBeenCalledTimes(2);
+  provider.invalidateCredentials('client');
+  expect(store.listUpstreamCredentials()[auth.identity.serverName].tokenEndpointAuthMethod).toBeUndefined();
+});
+
+it.each(['dcr', 'static'])('rejects conflicting discovery before SDK authentication for %s', async mode => {
+  const { provider } = setup(mode, 'authorization_code', mode === 'static' ? 'client_secret_post' : undefined);
+  if (mode === 'dcr') provider.saveClientInformation({ client_id: 'demo', client_secret: 'fixture', token_endpoint_auth_method: 'client_secret_post' });
+  const headers = new Headers();
+  const params = new URLSearchParams();
+  await expect(provider.addClientAuthentication!(headers, params, issuer + '/token', {
+    issuer, token_endpoint: issuer + '/token', authorization_endpoint: issuer + '/authorize', response_types_supported: ['code'],
+    token_endpoint_auth_methods_supported: ['client_secret_basic']
+  })).rejects.toThrow(/conflicts/);
+  expect(headers.has('authorization')).toBe(false);
+  expect(params.has('client_secret')).toBe(false);
+});
+
+it('captures the HTTP status when the token response is not JSON without logging the body', async () => {
+  const { auth, provider } = setup();
+  provider.saveClientInformation({ client_id: 'demo' });
+  vi.spyOn(auth, 'discover').mockResolvedValue({ fetchedAt: 0, authorizationServerUrl: issuer });
+  vi.spyOn(network, 'managedFetch').mockReturnValue(async () => new Response('sensitive-example'));
+  const trace = { stage: 'discovery' as const };
+  const login = { serverName: auth.identity.serverName, expiresAt: 2e9, authorizationServerUrl: issuer, codeVerifier: 'fixture' };
+  const error = await auth.finishLogin(login, 'demo', trace).catch((failure: unknown) => failure);
+  expect(loginDiagnostic(trace, error)).toBe('stage=token_response http=200 type=SyntaxError oauth=unknown');
+});
+
+it('rejects unusable DCR methods before persisting a registration', () => {
+  const { provider } = setup();
+  for (const method of ['client_secret_basic', 'client_secret_post', 'unknown', 'private_key_jwt']) {
+    expect(() => provider.saveClientInformation({ client_id: 'demo', token_endpoint_auth_method: method })).toThrow();
+  }
+  expect(provider.clientInformation()).toBeUndefined();
+  const key = setup('dcr', 'authorization_code', 'private_key_jwt').provider;
+  expect(() => key.saveClientInformation({ client_id: 'demo', token_endpoint_auth_method: 'none' })).toThrow();
+  expect(key.clientInformation()).toBeUndefined();
 });

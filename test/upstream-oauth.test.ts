@@ -388,7 +388,9 @@ describe('the interactive login', () => {
 
       // Correctly signed but already elapsed.
       const stale = signPayload({ n: 'saas', exp: Date.now() - 1 }, hub.store.cookieSecret);
-      await request(hub.app).get('/upstream/callback').set('Cookie', cookie).query({ code: 'x', state: stale }).expect(400);
+      await request(hub.app).get('/upstream/callback').set('Cookie', cookie).query({ code: 'x', state: stale }).expect(400, /Login expired/);
+      const missing = signPayload({ n: 'saas', exp: Date.now() + 5000 }, hub.store.cookieSecret);
+      await request(hub.app).get('/upstream/callback').set('Cookie', cookie).query({ state: missing }).expect(400, /Login unavailable/);
 
       // The real state, but from a browser that is not signed in to the hub.
       await request(hub.app).get('/upstream/callback').query({ code: 'x', state }).expect(401);
@@ -416,7 +418,23 @@ describe('the interactive login', () => {
 
       await request(hub.app).get('/upstream/callback').set('Cookie', cookie).query({ code, state }).expect(200);
       // A refreshed browser tab must not redeem the same code again.
-      await request(hub.app).get('/upstream/callback').set('Cookie', cookie).query({ code, state }).expect(400);
+      await request(hub.app).get('/upstream/callback').set('Cookie', cookie).query({ code, state }).expect(400, /Login already used/);
+
+      const next = await startUpstreamLogin(hub.store, auth);
+      const query = { code: 'bad-code-fixture', state: new URL(next.authorizationUrl).searchParams.get('state')! };
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const callback = () => request(hub.app).get('/upstream/callback').set('Cookie', cookie).query(query);
+        await callback().expect(400, /Login failed/);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('stage=token_response http=400 type=OAuthError oauth=invalid_grant'));
+        expect(JSON.stringify(log.mock.calls)).not.toContain(query.code);
+        expect(JSON.stringify(log.mock.calls)).not.toContain(query.state);
+        const attempts = upstream.tokenRequests().length;
+        await callback().expect(400, /Login already used/);
+        expect(upstream.tokenRequests()).toHaveLength(attempts);
+      } finally {
+        log.mockRestore();
+      }
     } finally {
       hub.stopMaintenance();
       hub.watcher.stop();

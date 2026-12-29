@@ -105,6 +105,7 @@ export interface UpstreamCredentials {
   /** Assigned by DCR, the document URL for CIMD, or copied from the config for static. */
   clientId?: string;
   clientSecret?: string;
+  tokenEndpointAuthMethod?: 'none' | 'client_secret_basic' | 'client_secret_post' | 'private_key_jwt';
   /** RFC 7592 credential, when the upstream issued one at dynamic registration. */
   registrationAccessToken?: string;
   registrationClientUri?: string;

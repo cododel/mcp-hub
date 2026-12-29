@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { ZodError } from 'zod';
+import { UpstreamLoginRequiredError, type LoginTrace } from './auth.js';
 import { OAuthError } from '@modelcontextprotocol/client';
 import { Router } from 'express';
 import type { Response } from 'express';
@@ -57,23 +60,43 @@ const page = (res: Response, status: number, title: string, body: string): void 
 };
 
 // Provider descriptions, URIs and arbitrary error codes may contain credentials.
+const oauthFailures = new Map([
+  ['invalid_client', 'Client authentication failed. Check the registration.'],
+  ['invalid_grant', 'The authorization code was rejected. Start a new sign-in.'],
+  ['invalid_request', 'The provider rejected the token request.'],
+  ['invalid_scope', 'The provider rejected the requested scopes.'],
+  ['invalid_target', 'The provider rejected the requested resource.'],
+  ['unauthorized_client', 'This client cannot use this grant.'],
+  ['unsupported_grant_type', 'This grant is unsupported.'],
+  ['server_error', 'The provider encountered an error.'],
+  ['temporarily_unavailable', 'The provider is temporarily unavailable.']
+]);
+
 export function exchangeFailure(error: unknown): string {
-  if (error instanceof OAuthError) {
-    switch (error.code) {
-      case 'invalid_client': return 'Client authentication failed (invalid_client). Check the registration.';
-      case 'invalid_grant': return 'The authorization code was rejected (invalid_grant). Start a new sign-in.';
-      case 'invalid_request': return 'The provider rejected the token request (invalid_request).';
-      case 'invalid_scope': return 'The provider rejected the requested scopes (invalid_scope).';
-      case 'unauthorized_client': return 'This client cannot use this grant (unauthorized_client).';
-      case 'unsupported_grant_type': return 'This grant is unsupported (unsupported_grant_type).';
-    }
+  if (error instanceof OAuthError && oauthFailures.has(error.code)) {
+    return `${oauthFailures.get(error.code)} (${error.code})`;
   }
   return 'The token exchange failed. Check provider availability and start a new sign-in.';
+}
+
+// Never interpolate arbitrary names, messages, response bodies or provider codes.
+export function loginDiagnostic(trace: LoginTrace, error: unknown): string {
+  const code = error instanceof OAuthError && oauthFailures.has(error.code) ? error.code : 'unknown';
+  const kind = error instanceof OAuthError ? 'OAuthError'
+    : error instanceof UpstreamLoginRequiredError ? 'UpstreamLoginRequiredError'
+    : error instanceof ZodError ? 'ZodError'
+    : error instanceof SyntaxError ? 'SyntaxError'
+    : error instanceof TypeError ? 'TypeError'
+    : error instanceof DOMException && error.name === 'TimeoutError' ? 'TimeoutError'
+    : error instanceof Error ? 'Error' : 'unknown';
+  return `stage=${trace.stage} http=${trace.status ?? 'none'} type=${kind} oauth=${code}`;
 }
 
 export function createUpstreamRoutes(options: UpstreamRoutesOptions): Router {
   const { store, registry, supervisor, watcher, externalUrl } = options;
   const router = Router();
+  // Diagnostic only. The store remains the sole authority for single use.
+  const consumed = new Map<string, number>();
   const secure = new URL(externalUrl).protocol === 'https:';
 
   /**
@@ -121,9 +144,14 @@ export function createUpstreamRoutes(options: UpstreamRoutesOptions): Router {
   async function handleCallback(query: Record<string, unknown>, cookie: string | undefined, res: Response): Promise<void> {
     const state = typeof query.state === 'string' ? query.state : '';
     const decoded = readSignedPayload<UpstreamState>(state, store.cookieSecret);
-    if (!decoded || decoded.exp < Date.now()) {
-      console.warn(`mcp-hub: upstream callback with an invalid or expired state`);
-      page(res, 400, 'Login expired', 'This authorization is no longer valid. Start it again with mcp-hub-admin upstream login.');
+    if (!decoded || typeof decoded.n !== 'string' || !Number.isFinite(decoded.exp)) {
+      console.warn('mcp-hub: upstream callback stage=state result=invalid');
+      page(res, 400, 'Invalid login', 'This authorization is invalid. Start a new sign-in.');
+      return;
+    }
+    if (decoded.exp <= Date.now()) {
+      console.warn(`mcp-hub: upstream callback for ${logSafe(decoded.n)} stage=state result=expired`);
+      page(res, 400, 'Login expired', 'The sign-in time limit has elapsed. Start a new sign-in.');
       return;
     }
     // Proving the browser belongs to the operator, not just to whoever ended up
@@ -135,11 +163,22 @@ export function createUpstreamRoutes(options: UpstreamRoutesOptions): Router {
     }
     // Single use, and taken before the exchange so a refreshed browser tab
     // cannot redeem the same code twice.
+    const key = createHash('sha256').update(state).digest('hex');
+    const now = Date.now();
+    for (const [id, expiry] of consumed) if (expiry <= now) consumed.delete(id);
     const login = store.takeUpstreamLogin(state);
     if (!login || login.serverName !== decoded.n) {
-      page(res, 400, 'Login expired', 'This authorization was already used or has expired. Start it again.');
+      const result = login ? 'mismatch' : consumed.has(key) ? 'repeated' : 'missing';
+      console.warn(`mcp-hub: upstream callback for ${logSafe(decoded.n)} stage=callback result=${result}`);
+      if (result === 'repeated') {
+        page(res, 400, 'Login already used', 'This callback was already received. Check the original sign-in result in the hub.');
+      } else {
+        page(res, 400, 'Login unavailable', 'No matching sign-in was found. Start a new sign-in.');
+      }
       return;
     }
+    if (consumed.size >= 1024) consumed.delete(consumed.keys().next().value!);
+    consumed.set(key, decoded.exp);
     if (typeof query.error === 'string') {
       console.warn(`mcp-hub: upstream login for ${logSafe(login.serverName)} was declined`);
       const allowed = ['access_denied', 'invalid_request', 'invalid_scope', 'unauthorized_client', 'server_error', 'temporarily_unavailable'];
@@ -157,12 +196,13 @@ export function createUpstreamRoutes(options: UpstreamRoutesOptions): Router {
       page(res, 400, 'Unknown server', `"${login.serverName}" no longer has an OAuth configuration.`);
       return;
     }
+    const trace: LoginTrace = { stage: 'discovery' };
     try {
-      await auth.finishLogin(login, code);
+      await auth.finishLogin(login, code, trace);
     } catch (error) {
       const reason = exchangeFailure(error);
-      console.error(`mcp-hub: upstream login for ${logSafe(login.serverName)} failed: ${reason}`);
-      page(res, 400, 'Login failed', reason);
+      console.error(`mcp-hub: upstream login for ${logSafe(login.serverName)} failed: ${loginDiagnostic(trace, error)}`);
+      page(res, 400, 'Login failed', `${reason} Stage: ${trace.stage}.${trace.status ? ' HTTP ' + trace.status + '.' : ''}`);
       return;
     }
     console.log(`mcp-hub: upstream login for ${logSafe(login.serverName)} succeeded`);

@@ -224,6 +224,25 @@ login is needed. For a `client_credentials` upstream there is no browser step;
 
 The server comes up on its own once the login succeeds — no restart needed.
 
+### An upstream sign-in failed or was already used
+
+Check the first callback result. The hub consumes a sign-in before redeeming
+its code, even if the exchange fails. Reloading the callback cannot retry it.
+Start a fresh sign-in if the first attempt failed. An expired login exceeded
+its time limit. A missing login may indicate a discarded draft or a restart.
+The hub recognizes repeats using up to 1024 recent state hashes in memory,
+only until the original deadline and only in the process handling the callback.
+
+Look for `upstream login for` in the hub log. The stage identifies discovery,
+issuer checking, client lookup, token request, response processing or token
+storage. `http=none` means no token response was recorded. HTTP 200 with a
+response validation error can indicate an incompatible token format.
+Only known OAuth codes are shown. Never share the callback URL.
+
+Dynamic registrations retain the returned token authentication method.
+Existing registrations without a stored method keep SDK defaults until
+re-registration.
+
 ### An upstream login says "Not signed in"
 
 The callback deliberately requires two things: the signed, single-use `state`

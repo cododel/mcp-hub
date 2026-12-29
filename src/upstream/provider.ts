@@ -242,13 +242,14 @@ export class UpstreamAuthProvider implements OAuthClientProvider {
     return issuer ? { issuer } : {};
   }
 
-  clientInformation(): StoredOAuthClientInformation | undefined {
+  clientInformation(): (StoredOAuthClientInformation & { token_endpoint_auth_method?: UpstreamCredentials['tokenEndpointAuthMethod'] }) | undefined {
     // Configured credentials win: with them there is nothing to register, and
     // the SDK skips both CIMD and dynamic registration.
     if (this.identity.oauth.mode === 'static') {
       return {
         client_id: this.identity.oauth.clientId!,
         ...(this.identity.oauth.clientSecret ? { client_secret: this.identity.oauth.clientSecret } : {}),
+        ...(this.identity.oauth.clientAuth ? { token_endpoint_auth_method: this.identity.oauth.clientAuth } : {}),
         ...this.issuerStamp()
       };
     }
@@ -257,15 +258,28 @@ export class UpstreamAuthProvider implements OAuthClientProvider {
     return {
       client_id: record.clientId,
       ...(record.clientSecret ? { client_secret: record.clientSecret } : {}),
+      ...(record.tokenEndpointAuthMethod ? { token_endpoint_auth_method: record.tokenEndpointAuthMethod } : {}),
       ...this.issuerStamp()
     };
   }
 
   saveClientInformation(information: StoredOAuthClientInformation & Record<string, unknown>, ctx?: OAuthClientInformationContext): void {
+    const method = information.token_endpoint_auth_method;
+    if (method !== undefined && method !== 'none' && method !== 'client_secret_basic' && method !== 'client_secret_post'
+        && !(method === 'private_key_jwt' && this.identity.oauth.clientAuth === method)) {
+      throw new Error('Unsupported upstream client authentication method');
+    }
+    if (method && this.identity.oauth.clientAuth === 'private_key_jwt' && method !== 'private_key_jwt') {
+      throw new Error('Upstream registration does not match configured key authentication');
+    }
+    if ((method === 'client_secret_basic' || method === 'client_secret_post') && (typeof information.client_secret !== 'string' || !information.client_secret)) {
+      throw new Error('Missing upstream client secret');
+    }
     this.patch({
       ...stampFrom(information, ctx),
       clientId: information.client_id,
-      ...(typeof information.client_secret === 'string' ? { clientSecret: information.client_secret } : {}),
+      tokenEndpointAuthMethod: method,
+      clientSecret: method !== 'none' && typeof information.client_secret === 'string' ? information.client_secret : undefined,
       // RFC 7592 credentials, when the upstream issued them — what `upstream
       // logout` needs to delete the registration again.
       // It goes out as a bearer header later, so it has to fit the same shape
@@ -363,6 +377,7 @@ export class UpstreamAuthProvider implements OAuthClientProvider {
     if (scope === 'client') {
       delete cleared.clientId;
       delete cleared.clientSecret;
+      delete cleared.tokenEndpointAuthMethod;
       delete cleared.registrationAccessToken;
       delete cleared.registrationClientUri;
     }
@@ -377,23 +392,34 @@ export class UpstreamAuthProvider implements OAuthClientProvider {
     return { ...jwk, use: 'sig', alg: 'EdDSA', kid: 'mcp-hub-upstream' };
   }
 
-  /**
-   * RFC 7523 client authentication, replacing the SDK's built-in choice.
-   *
-   * The SDK picks between `client_secret_basic`, `client_secret_post` and
-   * `none`; it has no assertion path at all. Providing this hook takes the
-   * decision away from it entirely. Pass this hook only for private_key_jwt.
-   */
-  readonly addClientAuthentication = async (
-    _headers: Headers,
-    params: URLSearchParams,
-    url: string | URL
-  ): Promise<void> => {
-    if (this.identity.oauth.clientAuth !== 'private_key_jwt') return;
-    const clientId = this.clientInformation()?.client_id;
-    if (!clientId) throw new Error('cannot sign a client assertion before the client_id is known');
-    await this.addAssertion(params, clientId, url);
-  };
+  // The SDK can also initiate a token request directly from a transport.
+  // Leave selection to it only when no particular method was negotiated.
+  get addClientAuthentication(): OAuthClientProvider['addClientAuthentication'] {
+    const client = this.clientInformation();
+    const method = this.identity.oauth.clientAuth ?? client?.token_endpoint_auth_method;
+    if (!method) return undefined;
+    return async (headers, params, url, metadata) => {
+      // Explicit key assertions and public clients never fall back to a
+      // shared secret, even when discovery omits the configured method.
+      if (!client?.client_id) throw new Error('Missing upstream client ID');
+      if (method === 'private_key_jwt') return this.addAssertion(params, client.client_id, url);
+      if (method === 'none') {
+        params.set('client_id', client.client_id);
+        return;
+      }
+      const supported = metadata?.token_endpoint_auth_methods_supported;
+      if (supported?.length && !supported.includes(method)) {
+        throw new Error('Client authentication method conflicts with server metadata');
+      }
+      if (!client.client_secret) throw new Error('Missing upstream client secret');
+      if (method === 'client_secret_post') {
+        params.set('client_id', client.client_id);
+        params.set('client_secret', client.client_secret);
+      } else {
+        headers.set('authorization', 'Basic ' + Buffer.from(`${client.client_id}:${client.client_secret}`).toString('base64'));
+      }
+    };
+  }
 
   async addAssertion(params: URLSearchParams, clientId: string, url: string | URL): Promise<void> {
     params.set('client_id', clientId);

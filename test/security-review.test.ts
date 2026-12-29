@@ -280,7 +280,8 @@ describe('upstream configuration rotation', () => {
     expect(registry.for('test', updated)).toBe(next);
     const withKey = registry.for('test', { ...updated, oauth: { ...updated.oauth!, clientAuth: 'private_key_jwt' } })!;
     const params = new URLSearchParams();
-    await withKey.provider().addClientAuthentication(new Headers(), params, 'https://authorization.example/token');
+    expect(next.provider().addClientAuthentication).toBeUndefined();
+    await withKey.provider().addClientAuthentication!(new Headers(), params, 'https://authorization.example/token');
     expect(params.get('client_assertion_type')).toBe('urn:ietf:params:oauth:client-assertion-type:jwt-bearer');
     expect(params.get('client_assertion')).toBeTruthy();
   });

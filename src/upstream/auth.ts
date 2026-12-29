@@ -61,6 +61,11 @@ function issuerOf(discovery: OAuthDiscoveryState): string {
 
 const activeRefreshes = new WeakMap<AuthStore, Map<string, Promise<void>>>();
 
+export interface LoginTrace {
+  stage: 'discovery' | 'issuer' | 'client' | 'token_request' | 'token_response' | 'save_tokens';
+  status?: number;
+}
+
 export class UpstreamAuth {
   readonly identity: UpstreamIdentity;
   /** Which configuration a stored credential has to belong to. */
@@ -231,10 +236,8 @@ export class UpstreamAuth {
         ...(oauth.clientAuth ? { token_endpoint_auth_method: oauth.clientAuth } : {})
       };
     }
-    const existing = this.record;
-    if (existing?.clientId) {
-      return { client_id: existing.clientId, ...(existing.clientSecret ? { client_secret: existing.clientSecret } : {}) };
-    }
+    const existing = this.provider().clientInformation();
+    if (existing) return existing;
     if (oauth.mode === 'cimd') {
       if (discovery.authorizationServerMetadata?.client_id_metadata_document_supported !== true) {
         throw new UpstreamLoginRequiredError(
@@ -249,7 +252,7 @@ export class UpstreamAuth {
     const registered = await this.registerDynamically(discovery);
     this.provider().saveClientInformation(registered, { issuer: issuerOf(discovery) });
     console.log(`mcp-hub: registered with ${new URL(discovery.authorizationServerUrl).origin} for upstream "${logSafe(this.identity.serverName)}"`);
-    return registered;
+    return this.provider().clientInformation()!;
   }
 
   /**
@@ -362,7 +365,7 @@ export class UpstreamAuth {
         clientInformation,
         refreshToken,
         resource,
-        addClientAuthentication: this.identity.oauth.clientAuth === 'private_key_jwt' ? this.provider().addClientAuthentication : undefined,
+        addClientAuthentication: this.provider().addClientAuthentication,
         fetchFn: this.boundAsFetch
       });
       this.provider().saveTokens(tokens, { issuer: issuerOf(discovery) });
@@ -388,10 +391,11 @@ export class UpstreamAuth {
       'content-type': 'application/x-www-form-urlencoded',
       accept: 'application/json'
     };
-    if (this.identity.oauth.clientAuth === 'private_key_jwt') {
-      // Same hook the authorization-code paths use, so there is one place that
-      // decides how this hub proves itself.
-      await provider.addClientAuthentication(new Headers(), params, tokenUrl);
+    const authenticate = provider.addClientAuthentication;
+    if (authenticate) {
+      const requestHeaders = new Headers();
+      await authenticate(requestHeaders, params, tokenUrl, discovery.authorizationServerMetadata);
+      Object.assign(headers, toRecord(requestHeaders));
     } else if (clientInformation.client_secret) {
       const basic = Buffer.from(`${clientInformation.client_id}:${clientInformation.client_secret}`).toString('base64');
       headers.authorization = `Basic ${basic}`;
@@ -438,18 +442,21 @@ export class UpstreamAuth {
   }
 
   /** Redeems the code the upstream sent back. */
-  async finishLogin(login: UpstreamLogin, code: string): Promise<void> {
+  async finishLogin(login: UpstreamLogin, code: string, trace: LoginTrace = { stage: 'discovery' }): Promise<void> {
     const discovery = await this.discover();
     // The code and its verifier belong to the server the login started at; a
     // discovery that has moved since must not receive them, or the client
     // secret that goes with them.
+    trace.stage = 'issuer';
     if (!sameIssuer(login.authorizationServerUrl, String(discovery.authorizationServerUrl))) {
       throw new UpstreamLoginRequiredError(
         this.identity.serverName,
         'the upstream named a different authorization server while the login was open; start the login again'
       );
     }
+    trace.stage = 'client';
     const clientInformation = await this.clientInformation(discovery);
+    trace.stage = 'token_request';
     const tokens = await exchangeAuthorization(login.authorizationServerUrl, {
       metadata: discovery.authorizationServerMetadata,
       clientInformation,
@@ -457,9 +464,15 @@ export class UpstreamAuth {
       codeVerifier: login.codeVerifier,
       redirectUri: callbackUrl(this.identity.externalUrl),
       resource: discovery.resourceMetadata?.resource ? new URL(discovery.resourceMetadata.resource) : undefined,
-      addClientAuthentication: this.identity.oauth.clientAuth === 'private_key_jwt' ? this.provider().addClientAuthentication : undefined,
-      fetchFn: this.boundAsFetch
+      addClientAuthentication: this.provider().addClientAuthentication,
+      fetchFn: async (input, init) => {
+        const response = await this.asFetch(input, init);
+        trace.status = response.status;
+        trace.stage = 'token_response';
+        return response;
+      }
     });
+    trace.stage = 'save_tokens';
     this.provider().saveTokens(tokens, { issuer: issuerOf(discovery) });
   }
 
@@ -486,7 +499,7 @@ export class UpstreamAuth {
       try {
         const body = new URLSearchParams({ token, token_type_hint: hint });
         const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded' };
-        const method = this.identity.oauth.clientAuth;
+        const method = this.identity.oauth.clientAuth ?? client?.token_endpoint_auth_method;
         const tokenEndpoint = discovery?.authorizationServerMetadata?.token_endpoint ?? discovery?.authorizationServerUrl;
         if (client?.client_secret && (!tokenEndpoint || new URL(tokenEndpoint).origin !== new URL(revocationEndpoint).origin)) {
           problems.push('Refused to send a client secret to a different origin.');
