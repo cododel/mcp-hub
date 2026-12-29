@@ -1,7 +1,7 @@
 # Admin CLI
 
 `mcp-hub-admin` is the offline half of the hub: it reads and writes the same
-state the running process uses, so nothing here needs a restart.
+state the running process uses. Operator recovery requires a restart.
 
 ## Running it
 
@@ -12,8 +12,9 @@ set:
 docker exec mcp-hub bun /app/dist/admin.js clients list
 ```
 
-Installed from npm, the same commands are `mcp-hub-admin …` with `DATA_PATH`
-pointing at the hub's state directory.
+In a built checkout, substitute `bun dist/admin.js` for `mcp-hub-admin`
+in these examples. Point `DATA_PATH` at the correct state directory.
+In Dokploy use the gateway container console with `bun /app/dist/admin.js`.
 
 Both sides re-read `state.json` before they touch it and serialize their writes
 with a cross-process lock, so a change made here is visible to the hub on its
@@ -29,6 +30,13 @@ Output is split so it can be piped: machine-readable JSON goes to **stdout**,
 prose and secrets-with-context go to **stderr**. Exit codes are `0` for success,
 `1` for an operational failure (unknown client, unreachable upstream) and `2`
 for a usage error.
+
+## Operator recovery
+
+Only use `bun /app/dist/admin.js operator recover --confirm` to replace
+lost web login factors. It resets operator sessions and removes the saved
+password hash and TOTP seed. It preserves clients and server settings.
+Restart the gateway, keep the new code private and complete `/setup`.
 
 ## `clients`
 

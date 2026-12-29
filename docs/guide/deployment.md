@@ -14,6 +14,7 @@ docker pull ghcr.io/cododel/mcp-hub@sha256:<digest>
 
 For a new standalone installation build the [web console example](https://github.com/cododel/mcp-hub/blob/main/docker-compose.example.yml)
 from the repository root. Use an empty private directory owned by UID 1000.
+On an existing file-based installation keep using the [file-based example](#file-based-configuration) with its original config mount.
 
 ```sh
 git clone https://github.com/cododel/mcp-hub.git

@@ -16,7 +16,7 @@ These implement the MCP authorization spec: they discover the hub through the
 login, and refresh silently. [Connecting clients](/guide/clients) covers the
 general flow; below are the per-client notes.
 
-Since 0.10.0 the hub accepts both registration mechanisms — [Client ID Metadata
+The file-based default accepts both registration mechanisms — [Client ID Metadata
 Documents](/guide/client-registration#client-id-metadata-documents) and
 [dynamic registration](/guide/client-registration#dynamic-client-registration) —
 and advertises both, so each client takes whichever path it prefers. The notes
